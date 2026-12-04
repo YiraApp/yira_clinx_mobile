@@ -11,6 +11,7 @@ import 'package:yiraclinics/features/data/data_sources/diet/patient_diet_remote_
 import 'package:yiraclinics/features/data/models/diet/patient_diet_plan_model.dart';
 import 'package:yiraclinics/features/presentation/doctor/diet/doctor_patient_diet_tab.dart';
 import 'package:yiraclinics/features/presentation/doctor/diet/doctor_prescribe_diet_sheet.dart';
+import 'package:yiraclinics/features/presentation/patient/diet/diet_recipe_sheet.dart';
 import 'package:yiraclinics/features/presentation/patient/diet/patient_diet_edit_screen.dart';
 import 'package:yiraclinics/features/presentation/patient/diet/patient_diet_plan_screen.dart';
 import 'package:yiraclinics/features/presentation/patient/diet/patient_diet_plans_screen.dart';
@@ -134,6 +135,54 @@ class _FakePatientDiet extends PatientDietRemoteDataSource {
         DietMealLog(planMealId: 2, logDate: _date(_today), isEaten: true),
         DietMealLog(planMealId: 3, logDate: _date(_today), isEaten: true),
       ];
+
+  @override
+  Future<DietMealLog> saveMealLog({
+    required int planId,
+    required int planMealId,
+    required DateTime date,
+    required bool isEaten,
+  }) async =>
+      DietMealLog(planMealId: planMealId, logDate: _date(date), isEaten: isEaten);
+
+  /// Recipes asked for, as "id|name".
+  final List<String> recipeRequests = [];
+
+  @override
+  Future<DietFoodRecipeView> getFoodRecipe({int? foodItemId, required String name}) async {
+    recipeRequests.add('${foodItemId ?? ''}|$name');
+    return DietFoodRecipeView.fromJson({
+      'food': {'id': 12, 'name': 'Idli', 'category': 'Breakfast', 'foodType': 'Veg', 'servingSize': '2 pieces (80g)'},
+      'recipe': {
+        'recipeName': 'Steamed Idli',
+        'prepMinutes': 10,
+        'cookMinutes': 12,
+        'ingredients': [
+          {'item': 'Fermented idli batter (rice and urad dal)', 'amount': '1/3 cup (80 g)'},
+        ],
+        'steps': ['Grease the idli moulds.', 'Steam for 12 minutes.'],
+        'tips': 'Serve hot with sambar.',
+        'jainFriendly': true,
+        'source': 'ai-checked',
+      },
+    });
+  }
+}
+
+/// The same plan with OR choices: Idli OR Plain Dosa at breakfast every day.
+class _FakeOrDiet extends _FakePatientDiet {
+  @override
+  Future<Map<String, dynamic>?> getPlanDetails(int planId, {String? patientId}) async {
+    final details = _planDetails();
+    final meals = [...(details['Meals'] as List).cast<Map<String, dynamic>>()];
+    for (final m in [...meals]) {
+      if (m['FoodName'] == 'Idli (2 pieces)') {
+        m['AlternativeGroup'] = 1;
+        meals.add({...m, 'Id': 100 + (m['DayNumber'] as int), 'FoodName': 'Plain Dosa', 'Calories': 168, 'AlternativeGroup': 1});
+      }
+    }
+    return {...details, 'Meals': meals};
+  }
 }
 
 class _FakeDoctorDiet extends DoctorDietRemoteDataSource {
@@ -142,6 +191,18 @@ class _FakeDoctorDiet extends DoctorDietRemoteDataSource {
         _planDetails(),
         {..._planDetails(), 'Id': 5, 'PlanName': 'Weight Loss Plan', 'Status': 'cancelled', 'Condition': null},
       ];
+
+  /// A one-day plan with an OR choice at breakfast: Idli OR Plain Dosa.
+  @override
+  Future<Map<String, dynamic>> getPlan(int planId, {String? orgId, bool fullHistory = false}) async => {
+        ..._planDetails(),
+        'TotalDays': 1,
+        'Meals': [
+          {..._meal(1, 1, 'Breakfast', '08:30 AM', 'Idli', 2, 'piece', 116, p: 4, c: 24, f: 0.4), 'AlternativeGroup': 1},
+          {..._meal(2, 1, 'Breakfast', '08:30 AM', 'Plain Dosa', 1, 'dosa', 168, p: 4, c: 29, f: 3.7), 'AlternativeGroup': 1},
+          _meal(3, 1, 'Breakfast', '08:30 AM', 'Coconut Chutney', 2, 'tbsp', 60, p: 1, c: 2, f: 6),
+        ],
+      };
 }
 
 Future<void> _loadFonts() async {
@@ -202,7 +263,6 @@ void main() {
     testWidgets('food dashboard renders ($tag)', (tester) async {
       await _render(tester, PatientDietPlanScreen(planId: 7, dataSource: _FakePatientDiet()), size, 'dashboard_$tag');
       expect(find.text('Diabetes Friendly Vegetarian Plan'), findsWidgets);
-      expect(find.text('Upload'), findsNothing);
       expect(find.textContaining('no calorie info'), findsOneWidget);
       final page = find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.down).first;
       await tester.scrollUntilVisible(find.text("Do's & Don'ts"), 200, scrollable: page);
@@ -218,6 +278,8 @@ void main() {
       }
       await tester.scrollUntilVisible(find.text('Calories not added'), 200, scrollable: page);
       expect(find.text('Calories not added'), findsOneWidget);
+      // Meal photos are on: every food not photographed yet offers an upload.
+      expect(find.text('Upload'), findsWidgets);
     });
 
     testWidgets('create my plan renders ($tag)', (tester) async {
@@ -278,5 +340,78 @@ void main() {
 
   testWidgets('food dashboard renders in dark mode', (tester) async {
     await _render(tester, PatientDietPlanScreen(planId: 7, dataSource: _FakePatientDiet()), phone, 'dashboard_dark', dark: true);
+  });
+
+  /// Opens Breakfast on the dashboard (unless it is the meal open now) and scrolls to [food].
+  Future<void> openBreakfast(WidgetTester tester, String food) async {
+    final page = find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.down).first;
+    if (find.text(food).evaluate().isEmpty) {
+      await tester.scrollUntilVisible(find.text('Breakfast'), 200, scrollable: page);
+      await tester.tap(find.text('Breakfast'));
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+    await tester.scrollUntilVisible(find.text(food), 200, scrollable: page);
+    await tester.pump(const Duration(milliseconds: 300));
+  }
+
+  testWidgets('an OR choice counts once, and ticking one option unticks the other', (tester) async {
+    final semantics = tester.ensureSemantics();
+    await _render(tester, PatientDietPlanScreen(planId: 7, dataSource: _FakeOrDiet()), phone, 'dashboard_or');
+    await openBreakfast(tester, 'Plain Dosa');
+
+    expect(find.text('CHOOSE ONE'), findsOneWidget);
+    expect(find.text('OR'), findsOneWidget);
+    // Breakfast: the Idli-or-Dosa choice and the chutney, both eaten.
+    expect(find.textContaining('· 2/2 eaten'), findsOneWidget);
+    // Idli 104 or Dosa 168, plus the chutney's 66 (worked out from its macros).
+    expect(find.text('170–234 kcal'), findsOneWidget);
+    expect(find.bySemanticsLabel('Mark Plain Dosa as eaten'), findsOneWidget);
+
+    await tester.tap(find.bySemanticsLabel('Mark Plain Dosa as eaten'));
+    await tester.pump();
+    // Idli is unticked at once, before the server answers.
+    expect(find.bySemanticsLabel('Mark Idli (2 pieces) as eaten'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.bySemanticsLabel('Mark Plain Dosa as eaten'), findsNothing);
+    expect(find.textContaining('· 2/2 eaten'), findsOneWidget);
+    semantics.dispose();
+  });
+
+  testWidgets('doctor builder shows an OR choice with "+ OR", and removing an option ends it', (tester) async {
+    await _render(
+      tester,
+      DoctorPrescribeDietSheet(patientId: 'p1', patientName: 'Ravi', editPlanId: 7, debugTemplates: const [], dataSource: _FakeDoctorDiet()),
+      phone,
+      'builder_or',
+    );
+    await tester.tap(find.text('2. Meals'));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.text('CHOOSE ONE'), findsOneWidget);
+    expect(find.byTooltip('Add a food to eat instead of Idli'), findsOneWidget);
+    // Breakfast: Idli 116 or Dosa 168, plus the chutney's 60.
+    expect(find.text('176–228 kcal'), findsWidgets);
+
+    await tester.tap(find.byTooltip('Remove Plain Dosa'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('CHOOSE ONE'), findsNothing);
+    expect(find.text('176 kcal'), findsWidgets);
+  });
+
+  testWidgets('tapping a food opens its recipe', (tester) async {
+    final diet = _FakeOrDiet();
+    await _render(tester, PatientDietPlanScreen(planId: 7, dataSource: diet), phone, 'recipe_sheet');
+    await openBreakfast(tester, 'Idli (2 pieces)');
+
+    await tester.tap(find.text('Idli (2 pieces)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(diet.recipeRequests, ['|Idli (2 pieces)']);
+    expect(find.text('Steamed Idli'), findsOneWidget);
+    expect(find.text('Prep 10 min · Cook 12 min'), findsOneWidget);
+    expect(find.text('Fermented idli batter (rice and urad dal)'), findsOneWidget);
+    expect(find.text('Serve hot with sambar.'), findsOneWidget);
+    expect(find.text(dietRecipeAiNote), findsOneWidget);
   });
 }

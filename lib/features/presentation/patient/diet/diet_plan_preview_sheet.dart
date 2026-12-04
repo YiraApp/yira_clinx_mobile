@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:yiraclinics/features/data/models/diet/patient_diet_plan_model.dart';
 import 'package:yiraclinics/features/presentation/doctor/diet/diet_food_image.dart';
+import 'package:yiraclinics/features/presentation/patient/diet/diet_alternatives.dart';
 import 'package:yiraclinics/features/presentation/patient/diet/diet_ui.dart';
 
 /// Minutes after midnight for a time like "08:30 AM"; unknown times sort last.
@@ -24,7 +25,11 @@ class DietPreviewSlot {
   final List<TodayDietMealItem> items;
   const DietPreviewSlot(this.name, this.time, this.items);
 
-  int get calories => items.fold(0, (sum, m) => sum + m.effectiveCalories);
+  /// A range when the meal has OR choices: the lowest and highest option.
+  DietRange get calories => dietSumRange(items, (m) => m.effectiveCalories);
+
+  /// Its foods, with the options of each OR choice kept together.
+  List<DietSlotEntry<TodayDietMealItem>> get entries => dietSlotEntries(items);
 }
 
 List<DietPreviewSlot> dietSlotsForDay(List<TodayDietMealItem> meals, int day) {
@@ -105,10 +110,11 @@ class _DietPlanPreviewSheetState extends State<DietPlanPreviewSheet> {
     final end = DateTime.tryParse(plan.endDate ?? '');
     final slots = dietSlotsForDay(widget.meals, _day);
     final dayItems = [for (final s in slots) ...s.items];
-    final dayKcal = dayItems.fold<int>(0, (sum, m) => sum + m.effectiveCalories);
-    final protein = dayItems.fold<double>(0, (sum, m) => sum + (m.proteinG ?? 0));
-    final carbs = dayItems.fold<double>(0, (sum, m) => sum + (m.carbsG ?? 0));
-    final fat = dayItems.fold<double>(0, (sum, m) => sum + (m.fatG ?? 0));
+    // Ranges when the day has OR choices: the lowest and highest option of each.
+    final dayKcal = dietSumRange(dayItems, (m) => m.effectiveCalories);
+    final protein = dietSumRange(dayItems, (m) => m.proteinG);
+    final carbs = dietSumRange(dayItems, (m) => m.carbsG);
+    final fat = dietSumRange(dayItems, (m) => m.fatG);
     final foods = dietUniqueFoods(widget.meals);
 
     Widget fact(IconData icon, String text) => Container(
@@ -198,9 +204,9 @@ class _DietPlanPreviewSheetState extends State<DietPlanPreviewSheet> {
                         itemBuilder: (_, i) {
                           final d = days[i];
                           final selected = d == _day;
-                          final kcal = dietSlotsForDay(widget.meals, d).fold<int>(0, (sum, s) => sum + s.calories);
+                          final kcal = dietSlotsForDay(widget.meals, d).fold(DietRange.zero, (sum, s) => sum + s.calories);
                           return ChoiceChip(
-                            label: Text(kcal > 0 ? 'Day $d · $kcal kcal' : 'Day $d'),
+                            label: Text(kcal.max > 0 ? 'Day $d · ${dietRangeText(kcal)} kcal' : 'Day $d'),
                             selected: selected,
                             showCheckmark: false,
                             onSelected: (_) => setState(() => _day = d),
@@ -223,13 +229,13 @@ class _DietPlanPreviewSheetState extends State<DietPlanPreviewSheet> {
                           style: DietUi.text(15, FontWeight.w700, DietUi.strong(isDark)),
                         ),
                       ),
-                      if (dayKcal > 0) Text('$dayKcal kcal', style: DietUi.text(13, FontWeight.w700, DietUi.blue)),
+                      if (dayKcal.max > 0) Text('${dietRangeText(dayKcal)} kcal', style: DietUi.text(13, FontWeight.w700, DietUi.blue)),
                     ],
                   ),
-                  if (dayItems.isNotEmpty && (protein + carbs + fat) > 0) ...[
+                  if (dayItems.isNotEmpty && (protein.max + carbs.max + fat.max) > 0) ...[
                     const SizedBox(height: 2),
                     Text(
-                      'Protein ${protein.round()} g · Carbs ${carbs.round()} g · Fat ${fat.round()} g',
+                      'Protein ${dietRangeText(protein)} g · Carbs ${dietRangeText(carbs)} g · Fat ${dietRangeText(fat)} g',
                       style: DietUi.text(11.5, FontWeight.w500, DietUi.muted(isDark)),
                     ),
                   ],
@@ -284,6 +290,8 @@ class _DietPlanPreviewSheetState extends State<DietPlanPreviewSheet> {
 
   Widget _slotCard(DietPreviewSlot slot, bool isDark) {
     final style = DietUi.slotStyle(slot.name);
+    // An OR choice counts as one item.
+    final entries = slot.entries;
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       decoration: DietUi.cardDecoration(isDark),
@@ -301,20 +309,23 @@ class _DietPlanPreviewSheetState extends State<DietPlanPreviewSheet> {
                     children: [
                       Text(slot.name, style: DietUi.text(13.5, FontWeight.w700, DietUi.strong(isDark))),
                       Text(
-                        '${slot.time.trim().isEmpty ? 'Any time' : slot.time} · ${slot.items.length} ${slot.items.length == 1 ? 'item' : 'items'}',
+                        '${slot.time.trim().isEmpty ? 'Any time' : slot.time} · ${entries.length} ${entries.length == 1 ? 'item' : 'items'}',
                         style: DietUi.text(11, FontWeight.w400, DietUi.muted(isDark)),
                       ),
                     ],
                   ),
                 ),
-                DietUi.pill('${slot.calories} kcal', DietUi.blue, isDark),
+                DietUi.pill('${dietRangeText(slot.calories)} kcal', DietUi.blue, isDark),
               ],
             ),
           ),
           Divider(height: 1, color: DietUi.line(isDark)),
-          for (var i = 0; i < slot.items.length; i++) ...[
+          for (var i = 0; i < entries.length; i++) ...[
             if (i > 0) Divider(height: 1, indent: 58, color: DietUi.line(isDark)),
-            _foodRow(slot.items[i], isDark),
+            if (entries[i].isChoice)
+              DietChoiceBox(isDark: isDark, options: [for (final m in entries[i].options) _foodRow(m, isDark)])
+            else
+              _foodRow(entries[i].options.first, isDark),
           ],
         ],
       ),

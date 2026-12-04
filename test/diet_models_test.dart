@@ -29,6 +29,52 @@ void main() {
       expect(item.proteinG, 9.2);
       expect(item.weightAmount, 150);
       expect(item.imageUrl, 'https://x/dal.jpg');
+      expect(item.alternativeGroup, isNull);
+    });
+
+    test('reads the OR group of an alternative food', () {
+      TodayDietMealItem meal(dynamic group) =>
+          TodayDietMealItem.fromJson({'Id': 1, 'DayNumber': 1, 'MealSlot': 'Breakfast', 'FoodName': 'Idli', 'AlternativeGroup': group});
+      expect(meal(2).alternativeGroup, 2);
+      expect(meal('3').alternativeGroup, 3);
+      expect(meal(1.0).alternativeGroup, 1);
+      expect(meal(null).alternativeGroup, isNull);
+      expect(meal(0).alternativeGroup, isNull);
+    });
+  });
+
+  group('DietFoodRecipeView.fromJson', () {
+    test('reads the food and its recipe', () {
+      final view = DietFoodRecipeView.fromJson({
+        'food': {'id': 12, 'name': 'Idli', 'category': 'Breakfast', 'foodType': 'Veg', 'servingSize': '2 pieces (80g)', 'calories': 116},
+        'recipe': {
+          'recipeName': 'Steamed Idli',
+          'prepMinutes': 10,
+          'cookMinutes': null,
+          'ingredients': [
+            {'item': 'Fermented idli batter', 'amount': '1/3 cup (80 g)'},
+            {'item': '', 'amount': 'ignored'},
+          ],
+          'steps': ['Grease the moulds.', ' ', 'Steam for 12 minutes.'],
+          'tips': null,
+          'jainFriendly': true,
+          'source': 'ai-checked',
+        },
+      });
+      expect(view.food?.id, 12);
+      expect(view.food?.servingSize, '2 pieces (80g)');
+      expect(view.recipe?.recipeName, 'Steamed Idli');
+      expect(view.recipe?.prepMinutes, 10);
+      expect(view.recipe?.cookMinutes, isNull);
+      expect(view.recipe?.ingredients.single.amount, '1/3 cup (80 g)');
+      expect(view.recipe?.steps, ['Grease the moulds.', 'Steam for 12 minutes.']);
+      expect(view.recipe?.jainFriendly, isTrue);
+    });
+
+    test('allows a food with no recipe, and nothing at all', () {
+      final view = DietFoodRecipeView.fromJson({'food': null, 'recipe': null});
+      expect(view.food, isNull);
+      expect(view.recipe, isNull);
     });
   });
 
@@ -89,6 +135,36 @@ void main() {
       expect(item.dayNumber, 1);
       expect(item.unit, 'serving');
       expect(item.weightAmount, isNull);
+      expect(item.alternativeGroup, isNull);
+      expect(item.toJson(1, 1).containsKey('alternativeGroup'), isFalse);
+    });
+
+    test('keeps the OR group (PascalCase or camelCase) through toJson and copyForDay', () {
+      final pascal = DoctorMealItemInput.fromTemplateMeal({
+        'DayNumber': 2,
+        'MealSlot': 'Breakfast',
+        'FoodName': 'Plain Dosa',
+        'Quantity': 1,
+        'Calories': 168,
+        'AlternativeGroup': 1,
+      });
+      expect(pascal.alternativeGroup, 1);
+
+      final json = pascal.toJson(pascal.dayNumber, 3);
+      expect(json['alternativeGroup'], 1);
+
+      // Round trip: the payload the app sends reads back the same.
+      final again = DoctorMealItemInput.fromTemplateMeal(json);
+      expect(again.alternativeGroup, 1);
+      expect(again.dayNumber, 2);
+      expect(again.mealSlot, 'Breakfast');
+      expect(again.foodName, 'Plain Dosa');
+      expect(again.toJson(again.dayNumber, 3), json);
+
+      final camel = DoctorMealItemInput.fromTemplateMeal({'foodName': 'Idli', 'alternativeGroup': '4'});
+      expect(camel.alternativeGroup, 4);
+      expect(camel.copyForDay(5).alternativeGroup, 4);
+      expect(camel.copyForDay(5).dayNumber, 5);
     });
   });
 

@@ -8,7 +8,9 @@ import 'package:yiraclinics/features/data/data_sources/diet/diet_api_error.dart'
 import 'package:yiraclinics/features/data/data_sources/diet/patient_diet_remote_data_source.dart';
 import 'package:yiraclinics/features/data/models/diet/patient_diet_plan_model.dart';
 import 'package:yiraclinics/features/presentation/doctor/diet/diet_food_image.dart';
+import 'package:yiraclinics/features/presentation/patient/diet/diet_alternatives.dart';
 import 'package:yiraclinics/features/presentation/patient/diet/diet_plan_pdf.dart';
+import 'package:yiraclinics/features/presentation/patient/diet/diet_recipe_sheet.dart';
 import 'package:yiraclinics/features/presentation/patient/diet/patient_diet_edit_screen.dart';
 import 'package:yiraclinics/features/presentation/patient/diet/patient_diet_plans_screen.dart';
 
@@ -20,7 +22,11 @@ class _DaySlot {
 
   const _DaySlot(this.name, this.time, this.items);
 
-  int get calories => items.fold(0, (sum, m) => sum + m.effectiveCalories);
+  /// A range when the slot has OR choices: the lowest and highest option.
+  DietRange get calories => dietSumRange(items, (m) => m.effectiveCalories);
+
+  /// Its foods, with the options of each OR choice kept together.
+  List<DietSlotEntry<TodayDietMealItem>> get entries => dietSlotEntries(items);
 }
 
 /// The "Food Dashboard" for one diet plan: pick a date, see each meal, tick
@@ -45,8 +51,8 @@ class _PatientDietPlanScreenState extends State<PatientDietPlanScreen> {
   late final PatientDietRemoteDataSource _dataSource = widget.dataSource ?? PatientDietRemoteDataSource();
   final ScrollController _stripController = ScrollController();
 
-  /// Meal photos are switched off for now; the backend support stays in place.
-  static const bool _photoUploadEnabled = false;
+  /// Patients can add a photo of what they ate (it also marks the food eaten).
+  static const bool _photoUploadEnabled = true;
 
   static const double _dayWidth = 46;
   static const double _daySpacing = 8;
@@ -341,10 +347,15 @@ class _PatientDietPlanScreenState extends State<PatientDietPlanScreen> {
     final key = dietDateKey(_selected);
     final date = _selected;
     final previous = _logFor(meal);
+    // An OR choice: eating one option means the others weren't eaten that day.
+    // The server does the same; mirror it now and put them back on an error.
+    final unticked = <int, DietMealLog>{};
     setState(() {
       _busyMeals.add(meal.id);
-      _logs.putIfAbsent(key, () => {})[meal.id] =
+      final dayLogs = _logs.putIfAbsent(key, () => {});
+      dayLogs[meal.id] =
           previous?.copyWith(isEaten: eaten) ?? DietMealLog(planMealId: meal.id, logDate: key, isEaten: eaten);
+      if (eaten) unticked.addAll(_untickOtherOptions(meal, dayLogs));
     });
 
     try {
@@ -359,11 +370,38 @@ class _PatientDietPlanScreenState extends State<PatientDietPlanScreen> {
         } else {
           _logs[key]?.remove(meal.id);
         }
+        unticked.forEach((id, log) => _logs.putIfAbsent(key, () => {})[id] = log);
       });
       _showMessage(dietApiErrorMessage(e, "Couldn't save that. Please try again."), color: DietUi.red);
     } finally {
       if (mounted) setState(() => _busyMeals.remove(meal.id));
     }
+  }
+
+  /// Unticks the other options of [meal]'s OR choice in [dayLogs] and returns
+  /// their logs as they were, so they can be put back.
+  Map<int, DietMealLog> _untickOtherOptions(TodayDietMealItem meal, Map<int, DietMealLog> dayLogs) {
+    final group = dietGroupKey(meal);
+    if (group == null) return const {};
+    final previous = <int, DietMealLog>{};
+    for (final other in _meals) {
+      if (other.id == meal.id || dietGroupKey(other) != group) continue;
+      final log = dayLogs[other.id];
+      if (log == null || !log.isEaten) continue;
+      previous[other.id] = log;
+      dayLogs[other.id] = log.copyWith(isEaten: false);
+    }
+    return previous;
+  }
+
+  /// The food's recipe and details: its portion, the note for it, and how to make it.
+  void _openRecipe(TodayDietMealItem meal) {
+    DietRecipeSheet.show(
+      context,
+      meal: meal,
+      dataSource: _dataSource,
+      noteLabel: _plan?.createdByPatient == true ? 'Your note' : "Doctor's note",
+    );
   }
 
   Future<void> _photoActions(TodayDietMealItem meal) async {
@@ -466,7 +504,12 @@ class _PatientDietPlanScreenState extends State<PatientDietPlanScreen> {
         filePath: photo.path,
       );
       if (!mounted) return;
-      setState(() => _logs.putIfAbsent(key, () => {})[meal.id] = saved);
+      setState(() {
+        final dayLogs = _logs.putIfAbsent(key, () => {});
+        dayLogs[meal.id] = saved;
+        // A photo marks the food eaten, so the other options of its OR choice aren't (as on the server).
+        if (saved.isEaten) _untickOtherOptions(meal, dayLogs);
+      });
       _showMessage('Photo added and ${meal.foodName} marked as eaten.', color: DietUi.green);
     } catch (e) {
       if (mounted) _showMessage(dietApiErrorMessage(e, "Couldn't upload the photo. Please try again."), color: DietUi.red);
@@ -711,7 +754,7 @@ class _PatientDietPlanScreenState extends State<PatientDietPlanScreen> {
 
     final plan = _plan!;
     final slots = _slots;
-    final dayKcal = slots.fold<int>(0, (sum, s) => sum + s.calories);
+    final dayKcal = slots.fold(DietRange.zero, (sum, s) => sum + s.calories);
 
     return Column(
       children: [
@@ -736,7 +779,7 @@ class _PatientDietPlanScreenState extends State<PatientDietPlanScreen> {
                   trailing: slots.isEmpty
                       ? null
                       : Text(
-                          '${slots.length} ${slots.length == 1 ? 'meal' : 'meals'} · $dayKcal kcal',
+                          '${slots.length} ${slots.length == 1 ? 'meal' : 'meals'} · ${dietRangeText(dayKcal)} kcal',
                           style: DietUi.text(11.5, FontWeight.w500, DietUi.muted(isDark)),
                         ),
                 ),
@@ -894,15 +937,18 @@ class _PatientDietPlanScreenState extends State<PatientDietPlanScreen> {
 
   Widget _buildSummaryCard(TodayDietPlanInfo plan, List<_DaySlot> slots, bool isDark) {
     final items = [for (final s in slots) ...s.items];
-    final planned = items.fold<int>(0, (sum, m) => sum + m.effectiveCalories);
-    final eatenItems = items.where((m) => _logFor(m)?.isEaten == true).toList();
-    final eaten = eatenItems.fold<int>(0, (sum, m) => sum + m.effectiveCalories);
+    // An OR choice counts once: the lowest and highest option give a range.
+    final planned = dietSumRange(items, (m) => m.effectiveCalories);
+    final entries = dietSlotEntries(items);
+    final eatenEntries = entries.where((e) => e.options.any((m) => _logFor(m)?.isEaten == true)).length;
+    // Eaten calories count the option actually eaten.
+    final eaten = items.where((m) => _logFor(m)?.isEaten == true).fold<int>(0, (sum, m) => sum + m.effectiveCalories);
     // The doctor's daily goal can differ from what today's meals add up to;
     // the card names both so the numbers do not look contradictory.
     final bool hasGoal = (plan.targetCalories ?? 0) > 0;
-    final goal = hasGoal ? plan.targetCalories! : planned;
-    final progress = goal > 0 ? (eaten / goal).clamp(0.0, 1.0) : 0.0;
-    final remaining = (goal - eaten) < 0 ? 0 : goal - eaten;
+    final goal = hasGoal ? DietRange(plan.targetCalories!.toDouble(), plan.targetCalories!.toDouble()) : planned;
+    final progress = goal.max > 0 ? (eaten / goal.max).clamp(0.0, 1.0) : 0.0;
+    final remaining = goal.remainingAfter(eaten);
     final unknown = items.where((m) => m.caloriesUnknown).length;
     final estimated = items.where((m) => m.caloriesEstimated).length;
     final day = _rotationDay;
@@ -941,9 +987,14 @@ class _PatientDietPlanScreenState extends State<PatientDietPlanScreen> {
                       crossAxisAlignment: CrossAxisAlignment.baseline,
                       textBaseline: TextBaseline.alphabetic,
                       children: [
-                        Text('$eaten', style: DietUi.text(22, FontWeight.w700, DietUi.strong(isDark))),
+                        Text(dietWholeNumber(eaten), style: DietUi.text(22, FontWeight.w700, DietUi.strong(isDark))),
                         const SizedBox(width: 4),
-                        Text(hasGoal ? '/ $goal kcal goal' : '/ $goal kcal', style: DietUi.text(12, FontWeight.w600, DietUi.hint(isDark))),
+                        Flexible(
+                          child: Text(
+                            hasGoal ? '/ ${dietRangeText(goal)} kcal goal' : '/ ${dietRangeText(goal)} kcal',
+                            style: DietUi.text(12, FontWeight.w600, DietUi.hint(isDark)),
+                          ),
+                        ),
                       ],
                     ),
                   ],
@@ -951,8 +1002,8 @@ class _PatientDietPlanScreenState extends State<PatientDietPlanScreen> {
               ),
               const SizedBox(width: 8),
               DietUi.pill(
-                '${eatenItems.length}/${items.length} eaten',
-                eatenItems.isNotEmpty ? DietUi.green : DietUi.slate,
+                '$eatenEntries/${entries.length} eaten',
+                eatenEntries > 0 ? DietUi.green : DietUi.slate,
                 isDark,
                 icon: IosIcons.check_circle_rounded,
               ),
@@ -973,8 +1024,8 @@ class _PatientDietPlanScreenState extends State<PatientDietPlanScreen> {
           const SizedBox(height: 10),
           Row(
             children: [
-              stat('In meals', '$planned kcal'),
-              stat(hasGoal ? 'Left of goal' : 'Left to eat', '$remaining kcal'),
+              stat('In meals', '${dietRangeText(planned)} kcal'),
+              stat(hasGoal ? 'Left of goal' : 'Left to eat', '${dietRangeText(remaining)} kcal'),
               stat(plan.totalDays > 1 ? 'Rotation' : 'Menu', plan.totalDays > 1 && day != null ? 'Day $day of ${plan.totalDays}' : 'Daily'),
             ],
           ),
@@ -1032,8 +1083,10 @@ class _PatientDietPlanScreenState extends State<PatientDietPlanScreen> {
   Widget _buildSlotCard(_DaySlot slot, bool isDark) {
     final expanded = _expanded.contains(slot.name);
     final style = DietUi.slotStyle(slot.name);
-    final eatenCount = slot.items.where((m) => _logFor(m)?.isEaten == true).length;
-    final allEaten = eatenCount == slot.items.length && slot.items.isNotEmpty;
+    // An OR choice is one item: done when any of its options is eaten.
+    final entries = slot.entries;
+    final eatenCount = entries.where((e) => e.options.any((m) => _logFor(m)?.isEaten == true)).length;
+    final allEaten = eatenCount == entries.length && entries.isNotEmpty;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -1062,7 +1115,7 @@ class _PatientDietPlanScreenState extends State<PatientDietPlanScreen> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            '${slot.time.trim().isEmpty ? 'Any time' : slot.time} · $eatenCount/${slot.items.length} eaten',
+                            '${slot.time.trim().isEmpty ? 'Any time' : slot.time} · $eatenCount/${entries.length} eaten',
                             softWrap: true,
                             style: DietUi.text(11.5, FontWeight.w400, DietUi.muted(isDark)),
                           ),
@@ -1070,7 +1123,7 @@ class _PatientDietPlanScreenState extends State<PatientDietPlanScreen> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    DietUi.pill('${slot.calories} kcal', DietUi.blue, isDark),
+                    DietUi.pill('${dietRangeText(slot.calories)} kcal', DietUi.blue, isDark),
                     AnimatedRotation(
                       turns: expanded ? 0.5 : 0,
                       duration: const Duration(milliseconds: 200),
@@ -1089,9 +1142,16 @@ class _PatientDietPlanScreenState extends State<PatientDietPlanScreen> {
                 ? Column(
                     children: [
                       Divider(height: 1, color: DietUi.line(isDark)),
-                      for (var i = 0; i < slot.items.length; i++) ...[
+                      for (var i = 0; i < entries.length; i++) ...[
                         if (i > 0) Divider(height: 1, indent: 72, color: DietUi.line(isDark)),
-                        _buildFoodRow(slot.items[i], isDark),
+                        if (entries[i].isChoice)
+                          // An OR choice: eat one of these (ticking one unticks the others).
+                          DietChoiceBox(
+                            isDark: isDark,
+                            options: [for (final meal in entries[i].options) _buildFoodRow(meal, isDark, inChoice: true)],
+                          )
+                        else
+                          _buildFoodRow(entries[i].options.first, isDark),
                       ],
                     ],
                   )
@@ -1104,7 +1164,9 @@ class _PatientDietPlanScreenState extends State<PatientDietPlanScreen> {
 
   String _fmtQty(double v) => v % 1 == 0 ? v.toInt().toString() : v.toStringAsFixed(1);
 
-  Widget _buildFoodRow(TodayDietMealItem meal, bool isDark) {
+  /// One food: tap its picture or name for the recipe, tick it off on the right.
+  /// [inChoice] is for an option inside an OR choice's box, which is narrower.
+  Widget _buildFoodRow(TodayDietMealItem meal, bool isDark, {bool inChoice = false}) {
     final log = _logFor(meal);
     final eaten = log?.isEaten == true;
     final busy = _busyMeals.contains(meal.id);
@@ -1118,51 +1180,68 @@ class _PatientDietPlanScreenState extends State<PatientDietPlanScreen> {
     final portion = [formatDietPortion(meal.quantity, meal.unit), ?weight].join(' · ');
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+      padding: inChoice ? const EdgeInsets.fromLTRB(4, 4, 2, 4) : const EdgeInsets.fromLTRB(6, 6, 6, 6),
       child: Row(
         children: [
-          Stack(
-            clipBehavior: Clip.none,
-            children: [
-              DietFoodImage(imageUrl: meal.imageUrl, category: meal.category ?? '', foodType: meal.foodType ?? '', size: 46),
-              if (eaten)
-                Positioned(
-                  right: -4,
-                  bottom: -4,
-                  child: Container(
-                    decoration: BoxDecoration(color: DietUi.card(isDark), shape: BoxShape.circle),
-                    child: const Icon(IosIcons.check_circle_rounded, color: DietUi.green, size: 18),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(width: 12),
+          // The picture and name open the food's recipe; the check stays separate.
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  meal.foodName,
-                  softWrap: true,
-                  style: DietUi.text(13.5, FontWeight.w600, DietUi.strong(isDark), height: 1.3),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  kcalLine,
-                  style: DietUi.text(
-                    11.5,
-                    meal.caloriesUnknown ? FontWeight.w600 : FontWeight.w500,
-                    meal.caloriesUnknown ? DietUi.amber : DietUi.body(isDark),
+            child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                onTap: () => _openRecipe(meal),
+                borderRadius: BorderRadius.circular(12),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 4, 4, 4),
+                  child: Row(
+                    children: [
+                      Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          DietFoodImage(imageUrl: meal.imageUrl, category: meal.category ?? '', foodType: meal.foodType ?? '', size: 46),
+                          if (eaten)
+                            Positioned(
+                              right: -4,
+                              bottom: -4,
+                              child: Container(
+                                decoration: BoxDecoration(color: DietUi.card(isDark), shape: BoxShape.circle),
+                                child: const Icon(IosIcons.check_circle_rounded, color: DietUi.green, size: 18),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              meal.foodName,
+                              softWrap: true,
+                              style: DietUi.text(13.5, FontWeight.w600, DietUi.strong(isDark), height: 1.3),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              kcalLine,
+                              style: DietUi.text(
+                                11.5,
+                                meal.caloriesUnknown ? FontWeight.w600 : FontWeight.w500,
+                                meal.caloriesUnknown ? DietUi.amber : DietUi.body(isDark),
+                              ),
+                            ),
+                            Text(portion, softWrap: true, style: DietUi.text(11, FontWeight.w400, DietUi.muted(isDark))),
+                            if ((meal.notes ?? '').trim().isNotEmpty)
+                              Text(
+                                meal.notes!.trim(),
+                                softWrap: true,
+                                style: DietUi.text(11, FontWeight.w400, DietUi.muted(isDark)).copyWith(fontStyle: FontStyle.italic),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                Text(portion,softWrap: true, style: DietUi.text(11, FontWeight.w400, DietUi.muted(isDark))),
-                if ((meal.notes ?? '').trim().isNotEmpty)
-                  Text(
-                    meal.notes!.trim(),
-                    softWrap: true,
-                    style: DietUi.text(11, FontWeight.w400, DietUi.muted(isDark)).copyWith(fontStyle: FontStyle.italic),
-                  ),
-              ],
+              ),
             ),
           ),
           Column(

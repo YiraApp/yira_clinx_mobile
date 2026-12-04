@@ -14,14 +14,17 @@ import 'package:yiraclinics/core/urls/urls.dart';
 import 'package:yiraclinics/features/data/data_sources/diet/diet_api_error.dart';
 import 'package:yiraclinics/features/data/data_sources/diet/doctor_diet_remote_data_source.dart';
 import 'package:yiraclinics/features/data/models/diet/patient_diet_plan_model.dart'
-    show formatDietPortion, formatDietWeight;
+    show DietGroupable, dietAlternativeGroupFrom, formatDietPortion, formatDietWeight;
 import 'package:yiraclinics/features/presentation/doctor/diet/diet_food_picker_sheet.dart';
 import 'package:yiraclinics/features/presentation/doctor/diet/diet_option_picker.dart';
 import 'package:yiraclinics/features/presentation/doctor/diet/diet_food_image.dart';
+import 'package:yiraclinics/features/presentation/patient/diet/diet_alternatives.dart';
 
 /// Model representing a meal item prescribed by the doctor
-class DoctorMealItemInput {
+class DoctorMealItemInput implements DietGroupable {
+  @override
   int dayNumber;
+  @override
   String mealSlot;
   String mealTime;
   int? foodItemId;
@@ -44,6 +47,11 @@ class DoctorMealItemInput {
   /// Veg / Non-Veg / Egg / Vegan.
   String? foodType;
 
+  /// Foods of the same day and slot with the same group are alternatives
+  /// ("Idli OR Dosa"): the patient eats one. Null for an ordinary food.
+  @override
+  int? alternativeGroup;
+
   DoctorMealItemInput({
     this.dayNumber = 1,
     required this.mealSlot,
@@ -62,6 +70,7 @@ class DoctorMealItemInput {
     this.imageUrl,
     this.category,
     this.foodType,
+    this.alternativeGroup,
   });
 
   /// A meal from a saved template (the API's PascalCase or camelCase fields).
@@ -116,6 +125,7 @@ class DoctorMealItemInput {
       imageUrl: foodField('ImageUrl'),
       category: foodField('Category'),
       foodType: foodField('FoodType'),
+      alternativeGroup: dietAlternativeGroupFrom(field('AlternativeGroup')),
     );
   }
 
@@ -138,6 +148,7 @@ class DoctorMealItemInput {
       imageUrl: imageUrl,
       category: category,
       foodType: foodType,
+      alternativeGroup: alternativeGroup,
     );
   }
 
@@ -158,6 +169,8 @@ class DoctorMealItemInput {
       if (fatG != null) "fatG": fatG,
       if (notes != null && notes!.isNotEmpty) "notes": notes,
       "sortOrder": sortOrder,
+      // The server drops groups with fewer than 2 foods in that day and slot.
+      if (alternativeGroup != null && alternativeGroup! > 0) "alternativeGroup": alternativeGroup,
     };
   }
 }
@@ -176,6 +189,10 @@ class DoctorPrescribeDietSheet extends StatefulWidget {
   @visibleForTesting
   final List<dynamic>? debugTemplates;
 
+  /// For tests; the app uses the real API.
+  @visibleForTesting
+  final DoctorDietRemoteDataSource? dataSource;
+
   const DoctorPrescribeDietSheet({
     super.key,
     required this.patientId,
@@ -185,6 +202,7 @@ class DoctorPrescribeDietSheet extends StatefulWidget {
     this.appointmentId,
     this.editPlanId,
     this.debugTemplates,
+    this.dataSource,
   });
 
   /// Opens the Diet Prescribing Suite in a full-screen view adhering to Yira app standards
@@ -241,7 +259,7 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
   bool _isLoadingPlan = false;
   String? _planLoadError;
   Map<String, dynamic>? _editPlan;
-  final DoctorDietRemoteDataSource _doctorDiet = DoctorDietRemoteDataSource();
+  late final DoctorDietRemoteDataSource _doctorDiet = widget.dataSource ?? DoctorDietRemoteDataSource();
   bool _isSavingTemplate = false;
 
   /// Which group the templates tab shows: 'mine' or 'shared'.
@@ -261,7 +279,7 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
   late DateTime _startDate;
   late DateTime _endDate;
 
-  static const List<String> _dietTypes = ['Veg', 'Non-Veg', 'Eggetarian', 'Vegan'];
+  static const List<String> _dietTypes = dietPlanTypes;
 
   static const List<({String label, int days})> _durationPresets = [
     (label: '1 Week', days: 7),
@@ -543,30 +561,30 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
     };
   }
 
-  ({int calories, double protein, double carbs, double fat}) _dayTotals(int day) {
-    int calories = 0;
-    double protein = 0;
-    double carbs = 0;
-    double fat = 0;
+  /// Every food of [day], slot by slot.
+  List<DoctorMealItemInput> _dayItems(int day) => [
+        for (final list in (_mealsByDayAndSlot[day] ?? const <String, List<DoctorMealItemInput>>{}).values) ...list,
+      ];
 
-    _mealsByDayAndSlot[day]?.forEach((_, list) {
-      for (final m in list) {
-        calories += m.calories;
-        protein += m.proteinG ?? 0;
-        carbs += m.carbsG ?? 0;
-        fat += m.fatG ?? 0;
-      }
-    });
-
+  /// [day]'s totals. Each is a range when the day has OR choices: the lowest
+  /// and the highest option of each choice.
+  ({DietRange calories, DietRange protein, DietRange carbs, DietRange fat}) _dayTotals(int day) {
+    final items = _dayItems(day);
+    DietRange tenths(DietRange r) => DietRange((r.min * 10).round() / 10, (r.max * 10).round() / 10);
     return (
-      calories: calories,
-      protein: (protein * 10).round() / 10,
-      carbs: (carbs * 10).round() / 10,
-      fat: (fat * 10).round() / 10,
+      calories: dietSumRange(items, (m) => m.calories),
+      protein: tenths(dietSumRange(items, (m) => m.proteinG)),
+      carbs: tenths(dietSumRange(items, (m) => m.carbsG)),
+      fat: tenths(dietSumRange(items, (m) => m.fatG)),
     );
   }
 
-  int _getDayCalories(int day) => _dayTotals(day).calories;
+  DietRange _getDayCalories(int day) => _dayTotals(day).calories;
+
+  /// "1,450" or "1,450–1,620".
+  String _dayCaloriesText(int day) => dietRangeText(_getDayCalories(day));
+
+  String _gramsRange(DietRange range) => dietRangeText(range, format: _fmtGrams);
 
   String get _rotationLabel =>
       _dayCount == 1 ? 'Same meals every day' : 'Repeats every $_dayCount days';
@@ -625,24 +643,22 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
 
   /// Daily totals averaged over the days that have meals, so the plan's
   /// targets do not depend on which day happens to be open in the builder.
+  /// An OR choice counts with its highest option.
   ({int calories, double protein, double carbs, double fat}) get _averageDailyTotals {
     int days = 0;
-    int calories = 0;
+    double calories = 0;
     double protein = 0;
     double carbs = 0;
     double fat = 0;
 
     for (final day in _activeDays) {
-      if (_getDayItemCount(day) == 0) continue;
+      final items = _dayItems(day);
+      if (items.isEmpty) continue;
       days++;
-      _mealsByDayAndSlot[day]!.forEach((_, list) {
-        for (final m in list) {
-          calories += m.calories;
-          protein += m.proteinG ?? 0;
-          carbs += m.carbsG ?? 0;
-          fat += m.fatG ?? 0;
-        }
-      });
+      calories += dietSumRange(items, (m) => m.calories).max;
+      protein += dietSumRange(items, (m) => m.proteinG).max;
+      carbs += dietSumRange(items, (m) => m.carbsG).max;
+      fat += dietSumRange(items, (m) => m.fatG).max;
     }
 
     if (days == 0) return (calories: 0, protein: 0, carbs: 0, fat: 0);
@@ -1247,7 +1263,7 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
                             ),
                           ),
                           subtitle: Text(
-                            '${_dayItemsLabel(_getDayItemCount(d))} · ${_getDayCalories(d)} kcal',
+                            '${_dayItemsLabel(_getDayItemCount(d))} · ${_dayCaloriesText(d)} kcal',
                             style: TextStyle(
                               fontFamily: appPoppinFont,
                               fontSize: 11.5,
@@ -1298,6 +1314,8 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
               .putIfAbsent(day, _emptyDay)
               .putIfAbsent(slotName, () => <DoctorMealItemInput>[]);
           if (editIndex != null && editIndex < list.length) {
+            // An edited food stays in its OR choice.
+            item.alternativeGroup = list[editIndex].alternativeGroup;
             list[editIndex] = item;
           } else {
             list.add(item);
@@ -1305,6 +1323,56 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
         });
       },
     );
+  }
+
+  /// "+ OR": picks a food the patient can eat instead of the one at [index].
+  /// It joins that food's OR choice (a new one when it has none) and goes
+  /// right after it; more foods added from the picker follow in order.
+  Future<void> _addAlternative(String slotName, String slotTime, int index) {
+    final day = _selectedDayNumber;
+    final slotList = _mealsByDayAndSlot[day]?[slotName];
+    if (slotList == null || index >= slotList.length) return Future.value();
+    final base = slotList[index];
+    var added = 0;
+    return DietFoodPickerSheet.show(
+      context,
+      slotName: slotName,
+      slotTime: slotTime,
+      dayLabel: _dayCount > 1 ? 'Day $day' : null,
+      title: 'Add an option to ${base.foodName}',
+      authToken: _authToken,
+      orgId: _orgId,
+      dietType: _selectedDietType,
+      onSubmit: (item) {
+        if (!mounted) return;
+        item.dayNumber = day;
+        setState(() {
+          final list = _mealsByDayAndSlot.putIfAbsent(day, _emptyDay).putIfAbsent(slotName, () => <DoctorMealItemInput>[]);
+          final at = list.indexOf(base);
+          if (at == -1) {
+            list.add(item);
+            return;
+          }
+          // The next group number not used in this day and slot.
+          base.alternativeGroup ??= list.fold<int>(0, (top, m) => (m.alternativeGroup ?? 0) > top ? m.alternativeGroup! : top) + 1;
+          item.alternativeGroup = base.alternativeGroup;
+          list.insert((at + 1 + added).clamp(0, list.length), item);
+          added++;
+        });
+      },
+    );
+  }
+
+  /// A food left alone in its OR choice is an ordinary food again.
+  void _dropLoneAlternatives(List<DoctorMealItemInput> list) {
+    final counts = <int, int>{};
+    for (final m in list) {
+      final group = m.alternativeGroup;
+      if (group != null) counts[group] = (counts[group] ?? 0) + 1;
+    }
+    for (final m in list) {
+      if (m.alternativeGroup != null && (counts[m.alternativeGroup] ?? 0) < 2) m.alternativeGroup = null;
+    }
   }
 
   /// Edits a food's portion weight (e.g. 200 ml -> 300 ml) in place. When the old
@@ -1335,7 +1403,11 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
 
   void _removeMealItem(int day, String slotName, int index) {
     setState(() {
-      _mealsByDayAndSlot[day]?[slotName]?.removeAt(index);
+      final list = _mealsByDayAndSlot[day]?[slotName];
+      if (list == null || index >= list.length) return;
+      list.removeAt(index);
+      // Removing one of two options leaves an ordinary food.
+      _dropLoneAlternatives(list);
     });
   }
 
@@ -1467,9 +1539,9 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
                                         ),
                                       ],
                                     ),
-                                    if (cal > 0)
+                                    if (cal.max > 0)
                                       Text(
-                                        '$cal kcal',
+                                        '${dietRangeText(cal)} kcal',
                                         style: const TextStyle(
                                           fontFamily: appPoppinFont,
                                           fontSize: 11.5,
@@ -1519,17 +1591,36 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
                                           ],
                                         ),
                                         const SizedBox(height: 4),
-                                        ...slotItems.map((m) => Padding(
-                                              padding: const EdgeInsets.only(left: 18, bottom: 3),
-                                              child: Text(
-                                                "• ${m.foodName} (${formatDietPortion(m.quantity, m.unit)}${formatDietWeight(m.weightAmount, m.weightUnit) != null ? ', ${formatDietWeight(m.weightAmount, m.weightUnit)}' : ''})${m.calories > 0 ? ' - ${m.calories} kcal' : ''}",
+                                        // An OR choice reads "• Idli … / OR Dosa …".
+                                        for (final entry in dietSlotEntries(slotItems))
+                                          for (var j = 0; j < entry.options.length; j++)
+                                            Padding(
+                                              padding: EdgeInsets.only(left: j == 0 ? 18 : 28, bottom: 3),
+                                              child: Text.rich(
+                                                TextSpan(
+                                                  children: [
+                                                    TextSpan(
+                                                      text: j == 0 ? '• ' : 'OR ',
+                                                      style: j == 0
+                                                          ? null
+                                                          : TextStyle(
+                                                              fontWeight: FontWeight.w700,
+                                                              color: isDark ? const Color(0xFFC4B5FD) : const Color(0xFF6D28D9),
+                                                            ),
+                                                    ),
+                                                    TextSpan(
+                                                      text:
+                                                          "${entry.options[j].foodName} (${formatDietPortion(entry.options[j].quantity, entry.options[j].unit)}${formatDietWeight(entry.options[j].weightAmount, entry.options[j].weightUnit) != null ? ', ${formatDietWeight(entry.options[j].weightAmount, entry.options[j].weightUnit)}' : ''})${entry.options[j].calories > 0 ? ' - ${entry.options[j].calories} kcal' : ''}",
+                                                    ),
+                                                  ],
+                                                ),
                                                 style: TextStyle(
                                                   fontFamily: appPoppinFont,
                                                   fontSize: 11.5,
                                                   color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF4A4A4A),
                                                 ),
                                               ),
-                                            )),
+                                            ),
                                       ],
                                     ),
                                   );
@@ -2341,7 +2432,22 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
                       child: ListView.separated(
                         padding: const EdgeInsets.symmetric(vertical: 6),
                         itemCount: meals.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 8),
+                        // "OR" between two options of the same OR choice.
+                        separatorBuilder: (_, idx) {
+                          String? key(dynamic m) => m is Map
+                              ? dietGroupKeyOf(
+                                  (num.tryParse('${m["DayNumber"] ?? m["dayNumber"] ?? 1}') ?? 1).toInt(),
+                                  '${m["MealSlot"] ?? m["mealSlot"] ?? ''}',
+                                  dietAlternativeGroupFrom(m["AlternativeGroup"] ?? m["alternativeGroup"]),
+                                )
+                              : null;
+                          final group = key(meals[idx]);
+                          if (group == null || group != key(meals[idx + 1])) return const SizedBox(height: 8);
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: DietOrDivider(isDark: isDark, padding: const EdgeInsets.symmetric(horizontal: 24)),
+                          );
+                        },
                         itemBuilder: (_, idx) {
                           final m = meals[idx];
                           final slot = m["MealSlot"] ?? m["mealSlot"] ?? "";
@@ -2584,7 +2690,7 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
                           ),
                         ),
                         Text(
-                          count > 0 ? '${_dayItemsLabel(count)} · ${_getDayCalories(day)} kcal' : 'No meals',
+                          count > 0 ? '${_dayItemsLabel(count)} · ${_dayCaloriesText(day)} kcal' : 'No meals',
                           style: TextStyle(
                             fontFamily: appPoppinFont,
                             fontSize: 12,
@@ -3384,7 +3490,22 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
 
   ({Color bg, Color text, Color border, String label}) _getDietTypeBadge(String dietType, bool isDark) {
     final lower = dietType.toLowerCase();
-    if (lower.contains('non')) {
+    // Mixed and Jain first: the checks below match by substring.
+    if (lower.contains('mixed')) {
+      return (
+        bg: isDark ? const Color(0xFF1E1B4B) : const Color(0xFFEEF2FF),
+        text: isDark ? const Color(0xFFA5B4FC) : const Color(0xFF4338CA),
+        border: isDark ? const Color(0xFF3730A3) : const Color(0xFFC7D2FE),
+        label: '🍱 Mixed',
+      );
+    } else if (lower.contains('jain')) {
+      return (
+        bg: isDark ? const Color(0xFF3F2A06) : const Color(0xFFFEFCE8),
+        text: isDark ? const Color(0xFFFDE68A) : const Color(0xFFA16207),
+        border: isDark ? const Color(0xFF854D0E) : const Color(0xFFFEF08A),
+        label: '🙏 Jain',
+      );
+    } else if (lower.contains('non')) {
       return (
         bg: isDark ? const Color(0xFF4C0519) : const Color(0xFFFFF1F2),
         text: isDark ? const Color(0xFFFDA4AF) : const Color(0xFFBE123C),
@@ -4405,10 +4526,10 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
                                         ),
                                       ),
                                     ),
-                                    if (cal > 0) ...[
+                                    if (cal.max > 0) ...[
                                       const SizedBox(width: 4),
                                       Text(
-                                        '$cal cal',
+                                        '${dietRangeText(cal)} cal',
                                         style: TextStyle(
                                           fontFamily: appPoppinFont,
                                           fontSize: 9.5,
@@ -4714,25 +4835,25 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
             children: [
               _buildMacroChip(
                 label: 'Calories',
-                value: '${totals.calories} kcal',
+                value: '${dietRangeText(totals.calories)} kcal',
                 color: const Color(0xFFF59E0B),
                 isDark: isDark,
               ),
               _buildMacroChip(
                 label: 'Protein',
-                value: '${_fmtGrams(totals.protein)}g',
+                value: '${_gramsRange(totals.protein)}g',
                 color: const Color(0xFF3B82F6),
                 isDark: isDark,
               ),
               _buildMacroChip(
                 label: 'Carbs',
-                value: '${_fmtGrams(totals.carbs)}g',
+                value: '${_gramsRange(totals.carbs)}g',
                 color: const Color(0xFF10B981),
                 isDark: isDark,
               ),
               _buildMacroChip(
                 label: 'Fat',
-                value: '${_fmtGrams(totals.fat)}g',
+                value: '${_gramsRange(totals.fat)}g',
                 color: const Color(0xFF8B5CF6),
                 isDark: isDark,
               ),
@@ -4752,7 +4873,8 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
     required bool isDark,
   }) {
     final Color slotColor = _getSlotColor(slotName);
-    final int slotCal = items.fold(0, (sum, item) => sum + item.calories);
+    // A range when the slot has OR choices: the lowest and highest option.
+    final slotCal = dietSumRange(items, (m) => m.calories);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -4817,9 +4939,9 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
                     ],
                   ),
                 ),
-                if (items.isNotEmpty && slotCal > 0)
+                if (items.isNotEmpty && slotCal.max > 0)
                   Text(
-                    '$slotCal kcal',
+                    '${dietRangeText(slotCal)} kcal',
                     style: TextStyle(
                       fontFamily: appPoppinFont,
                       fontSize: 12,
@@ -4849,16 +4971,34 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
             ),
           ),
 
-          for (var i = 0; i < items.length; i++) ...[
+          // The options of an OR choice are shown together, with "OR" between them.
+          for (final entry in dietSlotEntries(items)) ...[
             Divider(height: 1, color: _lineColor(isDark)),
-            _buildMealItemRow(
-              day: day,
-              slotName: slotName,
-              slotTime: time,
-              item: items[i],
-              index: i,
-              isDark: isDark,
-            ),
+            if (entry.isChoice)
+              DietChoiceBox(
+                isDark: isDark,
+                options: [
+                  for (final option in entry.options)
+                    _buildMealItemRow(
+                      day: day,
+                      slotName: slotName,
+                      slotTime: time,
+                      item: option,
+                      index: items.indexOf(option),
+                      isDark: isDark,
+                      inChoice: true,
+                    ),
+                ],
+              )
+            else
+              _buildMealItemRow(
+                day: day,
+                slotName: slotName,
+                slotTime: time,
+                item: entry.options.first,
+                index: items.indexOf(entry.options.first),
+                isDark: isDark,
+              ),
           ],
 
           Divider(height: 1, color: _lineColor(isDark)),
@@ -4894,7 +5034,8 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
     );
   }
 
-  /// One food in a slot. Tapping it opens the editor.
+  /// One food in a slot. Tapping it opens the editor; "+ OR" adds a food the
+  /// patient can eat instead. [inChoice] is for an option inside an OR choice.
   Widget _buildMealItemRow({
     required int day,
     required String slotName,
@@ -4902,7 +5043,9 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
     required DoctorMealItemInput item,
     required int index,
     required bool isDark,
+    bool inChoice = false,
   }) {
+    final violet = isDark ? const Color(0xFFC4B5FD) : const Color(0xFF6D28D9);
     final hasMacros = (item.proteinG ?? 0) + (item.carbsG ?? 0) + (item.fatG ?? 0) > 0;
     final weight = formatDietWeight(item.weightAmount, item.weightUnit);
     final facts = [
@@ -4916,7 +5059,7 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
     return InkWell(
       onTap: () => _openFoodPicker(slotName, slotTime, existingItem: item, editIndex: index),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 9, 2, 9),
+        padding: inChoice ? const EdgeInsets.fromLTRB(12, 8, 0, 8) : const EdgeInsets.fromLTRB(14, 9, 2, 9),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -4946,42 +5089,80 @@ class _DoctorPrescribeDietSheetState extends State<DoctorPrescribeDietSheet>
                     ),
                   ),
                   const SizedBox(height: 5),
-                  // The portion weight can be changed right here, without reopening the food.
-                  InkWell(
-                    onTap: () => _editItemWeight(day, slotName, index),
-                    borderRadius: BorderRadius.circular(8),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: _primaryBlue.withValues(alpha: isDark ? 0.18 : 0.08),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      // The portion weight can be changed right here, without reopening the food.
+                      InkWell(
+                        onTap: () => _editItemWeight(day, slotName, index),
                         borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: _primaryBlue.withValues(alpha: 0.3)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            weight == null ? IosIcons.add_rounded : IosIcons.scale_outlined,
-                            size: 13,
-                            color: isDark ? const Color(0xFF93C5FD) : _primaryBlue,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: _primaryBlue.withValues(alpha: isDark ? 0.18 : 0.08),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: _primaryBlue.withValues(alpha: 0.3)),
                           ),
-                          const SizedBox(width: 4),
-                          Text(
-                            weight ?? 'Add weight',
-                            style: TextStyle(
-                              fontFamily: appPoppinFont,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              color: isDark ? const Color(0xFF93C5FD) : _primaryBlue,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                weight == null ? IosIcons.add_rounded : IosIcons.scale_outlined,
+                                size: 13,
+                                color: isDark ? const Color(0xFF93C5FD) : _primaryBlue,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                weight ?? 'Add weight',
+                                style: TextStyle(
+                                  fontFamily: appPoppinFont,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: isDark ? const Color(0xFF93C5FD) : _primaryBlue,
+                                ),
+                              ),
+                              if (weight != null) ...[
+                                const SizedBox(width: 4),
+                                Icon(IosIcons.edit_outlined, size: 12, color: isDark ? const Color(0xFF93C5FD) : _primaryBlue),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                      // "+ OR": a food the patient can eat instead of this one.
+                      Tooltip(
+                        message: 'Add a food to eat instead of ${item.foodName}',
+                        child: InkWell(
+                          onTap: () => _addAlternative(slotName, slotTime, index),
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF8B5CF6).withValues(alpha: isDark ? 0.2 : 0.08),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: const Color(0xFF8B5CF6).withValues(alpha: 0.35)),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(IosIcons.add_rounded, size: 13, color: violet),
+                                const SizedBox(width: 3),
+                                Text(
+                                  'OR',
+                                  style: TextStyle(
+                                    fontFamily: appPoppinFont,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: violet,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                          if (weight != null) ...[
-                            const SizedBox(width: 4),
-                            Icon(IosIcons.edit_outlined, size: 12, color: isDark ? const Color(0xFF93C5FD) : _primaryBlue),
-                          ],
-                        ],
+                        ),
                       ),
-                    ),
+                    ],
                   ),
                   if (notes.isNotEmpty) ...[
                     const SizedBox(height: 3),

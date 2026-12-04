@@ -9,6 +9,7 @@ import 'package:yiraclinics/features/data/data_sources/diet/doctor_diet_remote_d
 import 'package:yiraclinics/features/data/models/diet/patient_diet_plan_model.dart';
 import 'package:yiraclinics/features/presentation/doctor/diet/diet_food_image.dart';
 import 'package:yiraclinics/features/presentation/doctor/diet/doctor_prescribe_diet_sheet.dart';
+import 'package:yiraclinics/features/presentation/patient/diet/diet_alternatives.dart';
 import 'package:yiraclinics/features/presentation/patient/diet/diet_plan_pdf.dart';
 import 'package:yiraclinics/features/presentation/patient/diet/diet_ui.dart';
 import 'package:yiraclinics/features/presentation/patient_profile/widgets/record_tab_ui.dart';
@@ -403,7 +404,41 @@ class _DoctorPlanDetailsSheetState extends State<_DoctorPlanDetailsSheet> {
     for (final m in dayMeals) {
       bySlot.putIfAbsent(m.mealSlot, () => []).add(m);
     }
-    final dayKcal = dayMeals.fold<int>(0, (sum, m) => sum + m.effectiveCalories);
+    // A range when the day has OR choices: the lowest and highest option of each.
+    final dayKcal = dietSumRange(dayMeals, (m) => m.effectiveCalories);
+
+    Widget foodRow(TodayDietMealItem m) => Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Row(
+            children: [
+              DietFoodImage(
+                imageUrl: m.imageUrl,
+                category: m.category ?? '',
+                foodType: m.foodType ?? '',
+                size: 40,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(m.foodName, style: ts(13, FontWeight.w600, strong)),
+                    Text(
+                      formatDietPortion(m.quantity, m.unit),
+                      style: ts(11.5, FontWeight.w400, muted),
+                    ),
+                  ],
+                ),
+              ),
+              Text(
+                m.caloriesUnknown
+                    ? '— kcal'
+                    : '${m.caloriesEstimated ? '≈' : ''}${m.effectiveCalories} kcal',
+                style: ts(12, FontWeight.w600, muted),
+              ),
+            ],
+          ),
+        );
 
     return DraggableScrollableSheet(
       initialChildSize: 0.88,
@@ -484,7 +519,7 @@ class _DoctorPlanDetailsSheetState extends State<_DoctorPlanDetailsSheet> {
                       padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
                       children: [
                         Text(
-                          '$dayKcal kcal planned${plan.totalDays > 1 ? ' on Day $_day' : ' per day'}',
+                          '${dietRangeText(dayKcal)} kcal planned${plan.totalDays > 1 ? ' on Day $_day' : ' per day'}',
                           style: ts(12.5, FontWeight.w600, muted),
                         ),
                         const SizedBox(height: 10),
@@ -501,39 +536,19 @@ class _DoctorPlanDetailsSheetState extends State<_DoctorPlanDetailsSheet> {
                               style: ts(13.5, FontWeight.w700, strong),
                             ),
                           ),
-                          for (final m in entry.value)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: Row(
-                                children: [
-                                  DietFoodImage(
-                                    imageUrl: m.imageUrl,
-                                    category: m.category ?? '',
-                                    foodType: m.foodType ?? '',
-                                    size: 40,
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(m.foodName, style: ts(13, FontWeight.w600, strong)),
-                                        Text(
-                                          formatDietPortion(m.quantity, m.unit),
-                                          style: ts(11.5, FontWeight.w400, muted),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  Text(
-                                    m.caloriesUnknown
-                                        ? '— kcal'
-                                        : '${m.caloriesEstimated ? '≈' : ''}${m.effectiveCalories} kcal',
-                                    style: ts(12, FontWeight.w600, muted),
-                                  ),
+                          for (final food in dietSlotEntries(entry.value))
+                            if (food.isChoice)
+                              // An OR choice: the patient eats one of these.
+                              DietChoiceBox(
+                                isDark: isDark,
+                                margin: const EdgeInsets.only(bottom: 8),
+                                options: [
+                                  for (final m in food.options)
+                                    Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 0), child: foodRow(m)),
                                 ],
-                              ),
-                            ),
+                              )
+                            else
+                              foodRow(food.options.first),
                         ],
                         if ((plan.doctorNotes ?? '').trim().isNotEmpty) ...[
                           const SizedBox(height: 10),

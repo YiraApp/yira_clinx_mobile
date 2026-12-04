@@ -259,6 +259,23 @@ class PatientDietRemoteDataSource {
     return DietMealLog.fromJson(Map<String, dynamic>.from(response.data as Map));
   }
 
+  /// A plan food's database entry and recipe. Foods typed in by hand have no
+  /// [foodItemId] and are matched by [name], so the name is always sent.
+  /// Throws on failure; use [dietApiErrorMessage] to show why.
+  Future<DietFoodRecipeView> getFoodRecipe({int? foodItemId, required String name}) async {
+    final response = await _apiClient.account(showSuccessSnack: false).get(
+          URLs.dietFoodRecipeUrl,
+          queryParameters: {
+            if (foodItemId != null && foodItemId > 0) 'foodItemId': foodItemId,
+            'name': name.trim(),
+          },
+          options: _quietOptions(),
+        );
+    final data = response.data;
+    if (data is Map) return DietFoodRecipeView.fromJson(Map<String, dynamic>.from(data));
+    return const DietFoodRecipeView();
+  }
+
   /// Creates a plan the patient made for themselves. Returns the full plan.
   Future<Map<String, dynamic>> createMyPlan(Map<String, dynamic> payload) async {
     final response = await _apiClient.account(showSuccessSnack: false).post(

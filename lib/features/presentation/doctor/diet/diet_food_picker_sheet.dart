@@ -48,6 +48,9 @@ class _FoodOption {
   final double carbs;
   final double fat;
 
+  /// No onion, garlic, potato or other root vegetables (fits a Jain plan).
+  final bool jainFriendly;
+
   const _FoodOption({
     required this.id,
     required this.name,
@@ -59,6 +62,7 @@ class _FoodOption {
     required this.protein,
     required this.carbs,
     required this.fat,
+    this.jainFriendly = false,
   });
 
   ({double amount, String unit}) get servingParts => _splitServing(serving);
@@ -85,6 +89,7 @@ class _FoodOption {
 
     final id = json['Id'] ?? json['id'];
     final serving = text(['ServingSize', 'servingSize', 'unit']);
+    final jain = json['JainFriendly'] ?? json['jainFriendly'];
 
     return _FoodOption(
       id: id is num ? id.toInt() : int.tryParse(id?.toString() ?? ''),
@@ -97,6 +102,7 @@ class _FoodOption {
       protein: number(['ProteinG', 'proteinG', 'p']),
       carbs: number(['CarbsG', 'carbsG', 'c']),
       fat: number(['FatG', 'fatG', 'f']),
+      jainFriendly: jain == true || jain == 1 || jain?.toString().toLowerCase() == 'true',
     );
   }
 }
@@ -107,11 +113,16 @@ class _FoodOption {
 /// are shown before they type) or enters a custom one. Nutrition follows the
 /// quantity until the doctor overrides a value.
 /// Whether a food of [foodType] (Veg, Vegan, Egg, Non-Veg) fits a plan of [dietType].
-/// Unknown types are allowed, so nothing is hidden by a missing label.
-bool dietAllowsFood(String? dietType, String? foodType) {
+/// Unknown types are allowed, so nothing is hidden by a missing label, except
+/// on a Jain plan: only veg or vegan foods marked [jainFriendly] (no onion,
+/// garlic, potato or other root vegetables) fit it. Mixed and Non-Veg plans
+/// allow every food. The same rule as the web's `dietAllowsFood`.
+bool dietAllowsFood(String? dietType, String? foodType, {bool? jainFriendly}) {
   final food = (foodType ?? '').trim().toLowerCase();
+  final diet = (dietType ?? '').trim().toLowerCase();
+  if (diet == 'jain') return (food == 'veg' || food == 'vegan') && jainFriendly == true;
   if (food.isEmpty) return true;
-  switch ((dietType ?? '').trim().toLowerCase()) {
+  switch (diet) {
     case 'vegan':
       return food == 'vegan';
     case 'veg':
@@ -120,21 +131,39 @@ bool dietAllowsFood(String? dietType, String? foodType) {
     case 'eggetarian':
       return food == 'veg' || food == 'vegan' || food == 'egg';
     default:
-      return true;
+      return true; // Non-Veg and Mixed allow every food
   }
+}
+
+/// The plan's diet types, in the order the app offers them.
+const List<String> dietPlanTypes = ['Veg', 'Non-Veg', 'Mixed', 'Eggetarian', 'Vegan', 'Jain'];
+
+/// A short warning when a picked food doesn't fit the plan's diet type, or
+/// null when it fits or that can't be told (no diet type, no food type, or a
+/// Jain plan without the food's Jain flag).
+String? dietMismatchWarning(String? dietType, String? foodType, {bool? jainFriendly}) {
+  final diet = (dietType ?? '').trim();
+  final food = (foodType ?? '').trim();
+  if (diet.isEmpty || food.isEmpty) return null;
+  final isJain = diet.toLowerCase() == 'jain';
+  if (isJain && jainFriendly == null) return null;
+  if (dietAllowsFood(diet, food, jainFriendly: jainFriendly)) return null;
+  return isJain ? 'Not Jain: may have onion, garlic or root vegetables.' : "Doesn't fit a $diet plan ($food food).";
 }
 
 class DietFoodPickerSheet extends StatefulWidget {
   final String slotName;
   final String slotTime;
   final String? dayLabel;
+  /// The sheet's title while adding (e.g. "Add an option to Idli"); "Add food" by default.
+  final String? title;
   final DoctorMealItemInput? existingItem;
   final String authToken;
   final String orgId;
   final ValueChanged<DoctorMealItemInput> onSubmit;
   /// Offers saving a custom food to the doctor's own food list. Off for patients.
   final bool allowSaveToList;
-  /// The plan's diet type (Veg, Eggetarian, Vegan, Non-Veg): suggestions leave out foods it rules out.
+  /// The plan's diet type ([dietPlanTypes]): suggestions leave out foods it rules out.
   final String? dietType;
 
   const DietFoodPickerSheet({
@@ -142,6 +171,7 @@ class DietFoodPickerSheet extends StatefulWidget {
     required this.slotName,
     required this.slotTime,
     this.dayLabel,
+    this.title,
     this.existingItem,
     required this.authToken,
     required this.orgId,
@@ -155,6 +185,7 @@ class DietFoodPickerSheet extends StatefulWidget {
     required String slotName,
     required String slotTime,
     String? dayLabel,
+    String? title,
     DoctorMealItemInput? existingItem,
     required String authToken,
     required String orgId,
@@ -170,6 +201,7 @@ class DietFoodPickerSheet extends StatefulWidget {
         slotName: slotName,
         slotTime: slotTime,
         dayLabel: dayLabel,
+        title: title,
         existingItem: existingItem,
         authToken: authToken,
         orgId: orgId,
@@ -242,6 +274,10 @@ class _DietFoodPickerSheetState extends State<DietFoodPickerSheet> {
   String _foodType = '';
   String _foodCategory = '';
   String? _imageUrl;
+
+  /// Whether the chosen database food fits a Jain plan; null when unknown
+  /// (a custom food, or a food being edited).
+  bool? _jainFriendly;
 
   // Optional parts of the form stay folded away until the doctor asks for them.
   bool _editingName = false;
@@ -421,7 +457,7 @@ class _DietFoodPickerSheetState extends State<DietFoodPickerSheet> {
               .map((m) => _FoodOption.fromJson(Map<String, dynamic>.from(m)))
               .where((f) => f.name.isNotEmpty)
               // Suggestions follow the plan's diet type; a search still finds everything.
-              .where((f) => query.isNotEmpty || dietAllowsFood(widget.dietType, f.foodType))
+              .where((f) => query.isNotEmpty || dietAllowsFood(widget.dietType, f.foodType, jainFriendly: f.jainFriendly))
               .toList()
           : const <_FoodOption>[];
       setState(() {
@@ -496,6 +532,7 @@ class _DietFoodPickerSheetState extends State<DietFoodPickerSheet> {
       _foodType = food.foodType;
       _foodCategory = food.category;
       _imageUrl = food.imageUrl.isEmpty ? null : food.imageUrl;
+      _jainFriendly = food.jainFriendly;
       _editingName = false;
       _showNutritionFields = false;
       _showNotes = false;
@@ -527,6 +564,7 @@ class _DietFoodPickerSheetState extends State<DietFoodPickerSheet> {
       _foodType = '';
       _foodCategory = '';
       _imageUrl = null;
+      _jainFriendly = null;
       _editingName = false;
       _showNutritionFields = false;
       _showNotes = false;
@@ -815,7 +853,8 @@ class _DietFoodPickerSheetState extends State<DietFoodPickerSheet> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      _isEditing ? 'Edit food' : 'Add food',
+                      _isEditing ? 'Edit food' : (widget.title ?? 'Add food'),
+                      softWrap: true,
                       style: _ts(16, FontWeight.w700, _textPrimary(isDark)),
                     ),
                     Text(
@@ -1185,6 +1224,15 @@ class _DietFoodPickerSheetState extends State<DietFoodPickerSheet> {
                               Padding(
                                 padding: const EdgeInsets.only(top: 2),
                                 child: Text(_servingNote!, style: _ts(11.5, FontWeight.w400, _textSecondary(isDark))),
+                              ),
+                            if (dietMismatchWarning(widget.dietType, _foodType, jainFriendly: _jainFriendly) case final warning?)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 2),
+                                child: Text(
+                                  warning,
+                                  softWrap: true,
+                                  style: _ts(11.5, FontWeight.w600, isDark ? const Color(0xFFFBBF24) : const Color(0xFFD97706)),
+                                ),
                               ),
                           ],
                         ),

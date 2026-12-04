@@ -11,6 +11,7 @@ import 'package:yiraclinics/features/presentation/doctor/diet/diet_food_image.da
 import 'package:yiraclinics/features/presentation/doctor/diet/diet_food_picker_sheet.dart';
 import 'package:yiraclinics/features/presentation/doctor/diet/doctor_prescribe_diet_sheet.dart'
     show DoctorMealItemInput;
+import 'package:yiraclinics/features/presentation/patient/diet/diet_alternatives.dart';
 
 /// Lets a patient adjust their own active diet plan: change portions, swap or
 /// remove foods, add foods to a meal, and add notes. In create mode the
@@ -126,7 +127,7 @@ class _PatientDietEditScreenState extends State<PatientDietEditScreen> {
     (label: '3 months', days: 90),
     (label: 'No end date', days: null),
   ];
-  static const List<String> _dietTypes = ['Veg', 'Non-Veg', 'Eggetarian', 'Vegan'];
+  static const List<String> _dietTypes = dietPlanTypes;
   final TextEditingController _nameCtrl = TextEditingController();
   final TextEditingController _goalCtrl = TextEditingController();
   String _dietType = 'Veg';
@@ -145,6 +146,8 @@ class _PatientDietEditScreenState extends State<PatientDietEditScreen> {
     _selectedDay = widget.initialDay.clamp(1, _totalDays);
     final now = DateTime.now();
     _startDate = DateTime(now.year, now.month, now.day);
+    // Food suggestions follow the plan's own diet type (e.g. Jain).
+    if (!_isCreate && widget.plan.dietType.trim().isNotEmpty) _dietType = widget.plan.dietType.trim();
     if (_isCreate) {
       _pendingSlots[1] = [_standardSlots[1], _standardSlots[3], _standardSlots[5]];
     }
@@ -176,6 +179,7 @@ class _PatientDietEditScreenState extends State<PatientDietEditScreen> {
       imageUrl: m.imageUrl,
       category: m.category,
       foodType: m.foodType,
+      alternativeGroup: m.alternativeGroup,
     );
   }
 
@@ -236,16 +240,16 @@ class _PatientDietEditScreenState extends State<PatientDietEditScreen> {
     return slots;
   }
 
-  ({int calories, double protein, double carbs, double fat}) _dayTotals(int day) {
-    var calories = 0;
-    double protein = 0, carbs = 0, fat = 0;
-    for (final m in _meals.where((m) => m.dayNumber == day)) {
-      calories += m.calories;
-      protein += m.proteinG ?? 0;
-      carbs += m.carbsG ?? 0;
-      fat += m.fatG ?? 0;
-    }
-    return (calories: calories, protein: protein, carbs: carbs, fat: fat);
+  /// [day]'s totals; each is a range when the day has OR choices (the lowest
+  /// and highest option of each).
+  ({DietRange calories, DietRange protein, DietRange carbs, DietRange fat}) _dayTotals(int day) {
+    final items = _meals.where((m) => m.dayNumber == day).toList();
+    return (
+      calories: dietSumRange(items, (m) => m.calories),
+      protein: dietSumRange(items, (m) => m.proteinG),
+      carbs: dietSumRange(items, (m) => m.carbsG),
+      fat: dietSumRange(items, (m) => m.fatG),
+    );
   }
 
   // --- Editing ---
@@ -291,6 +295,11 @@ class _PatientDietEditScreenState extends State<PatientDietEditScreen> {
     setState(() {
       _meals.remove(item);
       _errors.remove(item);
+      // Removing one of two options leaves an ordinary food.
+      final lone = dietLoneGroupKeys(_meals);
+      for (final m in _meals) {
+        if (lone.contains(dietGroupKey(m))) m.alternativeGroup = null;
+      }
       if (slotCount == 1) {
         // Keep the slot on screen so a replacement can be added straight away.
         final pending = _pendingSlots.putIfAbsent(item.dayNumber, () => []);
@@ -328,6 +337,8 @@ class _PatientDietEditScreenState extends State<PatientDietEditScreen> {
         setState(() {
           if (existing != null) {
             final index = _meals.indexOf(existing);
+            // An edited food stays in its OR choice.
+            item.alternativeGroup = existing.alternativeGroup;
             if (index != -1) _meals[index] = item;
             _errors.remove(existing);
           } else {
@@ -504,6 +515,9 @@ class _PatientDietEditScreenState extends State<PatientDietEditScreen> {
       TextStyle(fontFamily: appPoppinFont, fontSize: size, fontWeight: weight, color: color, height: height);
 
   String _fmt(double v) => v % 1 == 0 ? v.toInt().toString() : v.toStringAsFixed(1);
+
+  /// "12" or "12–15.5" grams, to one decimal.
+  String _grams(DietRange range) => dietRangeText(range, format: (v) => _fmt(_round1(v)));
 
   @override
   Widget build(BuildContext context) {
@@ -957,7 +971,7 @@ class _PatientDietEditScreenState extends State<PatientDietEditScreen> {
           children: [
             Text(label, style: _ts(10.5, FontWeight.w600, _textSecondary(isDark))),
             const SizedBox(height: 2),
-            Text(value, style: _ts(14, FontWeight.w800, color)),
+            Text(value, textAlign: TextAlign.center, style: _ts(14, FontWeight.w800, color)),
             if (target != null && target > 0)
               Text('of ${_fmt(target.toDouble())}$unit', style: _ts(9.5, FontWeight.w500, _textSecondary(isDark))),
           ],
@@ -974,10 +988,10 @@ class _PatientDietEditScreenState extends State<PatientDietEditScreen> {
       ),
       child: Row(
         children: [
-          tile('Calories', '${totals.calories}', plan.targetCalories, ' kcal', _primaryBlue),
-          tile('Protein', '${_fmt(_round1(totals.protein))}g', plan.targetProteinG, 'g', _emeraldGreen),
-          tile('Carbs', '${_fmt(_round1(totals.carbs))}g', plan.targetCarbsG, 'g', _amberOrange),
-          tile('Fat', '${_fmt(_round1(totals.fat))}g', plan.targetFatG, 'g', _roseRed),
+          tile('Calories', dietRangeText(totals.calories), plan.targetCalories, ' kcal', _primaryBlue),
+          tile('Protein', '${_grams(totals.protein)}g', plan.targetProteinG, 'g', _emeraldGreen),
+          tile('Carbs', '${_grams(totals.carbs)}g', plan.targetCarbsG, 'g', _amberOrange),
+          tile('Fat', '${_grams(totals.fat)}g', plan.targetFatG, 'g', _roseRed),
         ],
       ),
     );
@@ -1042,7 +1056,15 @@ class _PatientDietEditScreenState extends State<PatientDietEditScreen> {
                   padding: const EdgeInsets.fromLTRB(14, 0, 14, 4),
                   child: Text('No food yet.', style: _ts(11.5, FontWeight.w500, _textSecondary(isDark))),
                 ),
-              for (final item in slot.items) _buildItemRow(item, slot.name, slot.time, isDark),
+              // The options of an OR choice are shown together, with "OR" between them.
+              for (final entry in dietSlotEntries(slot.items))
+                if (entry.isChoice)
+                  DietChoiceBox(
+                    isDark: isDark,
+                    options: [for (final item in entry.options) _buildItemRow(item, slot.name, slot.time, isDark)],
+                  )
+                else
+                  _buildItemRow(entry.options.first, slot.name, slot.time, isDark),
               InkWell(
                 onTap: () => _openPicker(slot.name, slot.time),
                 borderRadius: const BorderRadius.vertical(bottom: Radius.circular(16)),

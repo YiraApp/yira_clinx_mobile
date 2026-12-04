@@ -37,6 +37,23 @@ double? _toDouble(dynamic value) {
 /// Parses whole or fractional numbers ("1500", 1499.6) and rounds them.
 int? _toRoundedInt(dynamic value) => _toDouble(value)?.round();
 
+/// A food of a plan day and meal slot that may be one option of an OR choice
+/// ("Idli OR Dosa"): foods of the same day, slot and [alternativeGroup] are
+/// alternatives, of which the patient eats one.
+abstract interface class DietGroupable {
+  int get dayNumber;
+  String get mealSlot;
+
+  /// Null (or 0) for an ordinary food.
+  int? get alternativeGroup;
+}
+
+/// An OR group number from the API; null when missing or not positive.
+int? dietAlternativeGroupFrom(dynamic value) {
+  final group = _toDouble(value)?.toInt();
+  return (group == null || group <= 0) ? null : group;
+}
+
 class TodayDietResponse {
   final bool hasActivePlan;
   final String? message;
@@ -290,10 +307,12 @@ class TodayDietSlot {
   }
 }
 
-class TodayDietMealItem {
+class TodayDietMealItem implements DietGroupable {
   final int id;
   final int planId;
+  @override
   final int dayNumber;
+  @override
   final String mealSlot;
   final String? mealTime;
   /// The food database entry this item came from; null for a custom food.
@@ -317,6 +336,11 @@ class TodayDietMealItem {
   /// Calories for one serving of the linked database food, if any.
   final double? foodCaloriesPerServing;
 
+  /// Foods of the same day and slot with the same group are alternatives
+  /// ("Idli OR Dosa"); null for an ordinary food.
+  @override
+  final int? alternativeGroup;
+
   TodayDietMealItem({
     required this.id,
     required this.planId,
@@ -338,6 +362,7 @@ class TodayDietMealItem {
     this.fatG,
     this.notes,
     this.foodCaloriesPerServing,
+    this.alternativeGroup,
   });
 
   /// Calories to show and add up. When the food was saved without a value,
@@ -382,6 +407,7 @@ class TodayDietMealItem {
       fatG: _toDouble(json['FatG']),
       notes: json['Notes'] as String?,
       foodCaloriesPerServing: json['FoodItem'] is Map ? _toDouble((json['FoodItem'] as Map)['CaloriesPerServing']) : null,
+      alternativeGroup: dietAlternativeGroupFrom(json['AlternativeGroup']),
     );
   }
 }
@@ -500,6 +526,125 @@ class DietMealLog {
       logDate: (json['logDate']?.toString() ?? '').padRight(10).substring(0, 10).trim(),
       isEaten: json['isEaten'] == true,
       photoUrl: (photo == null || photo.isEmpty) ? null : photo,
+    );
+  }
+}
+
+String? _text(dynamic value) {
+  final text = value?.toString().trim();
+  return (text == null || text.isEmpty) ? null : text;
+}
+
+/// A food's database entry and its recipe, as `GET /diet/foods/recipe`
+/// returns them. Either part may be missing.
+class DietFoodRecipeView {
+  final DietRecipeFood? food;
+  final DietRecipe? recipe;
+
+  const DietFoodRecipeView({this.food, this.recipe});
+
+  factory DietFoodRecipeView.fromJson(Map<String, dynamic> json) {
+    final food = json['food'];
+    final recipe = json['recipe'];
+    return DietFoodRecipeView(
+      food: food is Map ? DietRecipeFood.fromJson(Map<String, dynamic>.from(food)) : null,
+      recipe: recipe is Map ? DietRecipe.fromJson(Map<String, dynamic>.from(recipe)) : null,
+    );
+  }
+}
+
+/// The food database entry a recipe belongs to.
+class DietRecipeFood {
+  final int? id;
+  final String name;
+  final String? category;
+  final String? foodType;
+  final String? servingSize;
+  final double? calories;
+  final double? protein;
+  final double? carbs;
+  final double? fat;
+  final double? fiber;
+  final String? imageUrl;
+
+  const DietRecipeFood({
+    this.id,
+    required this.name,
+    this.category,
+    this.foodType,
+    this.servingSize,
+    this.calories,
+    this.protein,
+    this.carbs,
+    this.fat,
+    this.fiber,
+    this.imageUrl,
+  });
+
+  factory DietRecipeFood.fromJson(Map<String, dynamic> json) {
+    return DietRecipeFood(
+      id: _toDouble(json['id'])?.toInt(),
+      name: _text(json['name']) ?? '',
+      category: _text(json['category']),
+      foodType: _text(json['foodType']),
+      servingSize: _text(json['servingSize']),
+      calories: _toDouble(json['calories']),
+      protein: _toDouble(json['protein']),
+      carbs: _toDouble(json['carbs']),
+      fat: _toDouble(json['fat']),
+      fiber: _toDouble(json['fiber']),
+      imageUrl: _text(json['imageUrl']),
+    );
+  }
+}
+
+/// One ingredient line of a recipe, e.g. "Oil" · "1/4 tsp (1 ml)".
+class DietRecipeIngredient {
+  final String item;
+  final String amount;
+
+  const DietRecipeIngredient({required this.item, this.amount = ''});
+}
+
+/// How to make one serving of a food. The recipes are AI-drafted and checked.
+class DietRecipe {
+  final String recipeName;
+  final int? prepMinutes;
+  final int? cookMinutes;
+  final List<DietRecipeIngredient> ingredients;
+  final List<String> steps;
+  final String? tips;
+  final bool jainFriendly;
+  final String? source;
+
+  const DietRecipe({
+    required this.recipeName,
+    this.prepMinutes,
+    this.cookMinutes,
+    this.ingredients = const [],
+    this.steps = const [],
+    this.tips,
+    this.jainFriendly = false,
+    this.source,
+  });
+
+  factory DietRecipe.fromJson(Map<String, dynamic> json) {
+    final ingredients = json['ingredients'];
+    final steps = json['steps'];
+    return DietRecipe(
+      recipeName: _text(json['recipeName']) ?? '',
+      prepMinutes: _toRoundedInt(json['prepMinutes']),
+      cookMinutes: _toRoundedInt(json['cookMinutes']),
+      ingredients: ingredients is List
+          ? [
+              for (final i in ingredients.whereType<Map>())
+                if (_text(i['item']) != null) DietRecipeIngredient(item: _text(i['item'])!, amount: _text(i['amount']) ?? ''),
+            ]
+          : const [],
+      steps: steps is List ? [for (final s in steps) ?_text(s)] : const [],
+      tips: _text(json['tips']),
+      jainFriendly: json['jainFriendly'] == true,
+      source: _text(json['source']),
     );
   }
 }

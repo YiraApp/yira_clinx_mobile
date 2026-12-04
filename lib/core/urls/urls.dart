@@ -157,6 +157,7 @@ class URLs {
   static const doctorDietFoodsUrl = "/v1/api/diet/foods";
   static const dietFoodAskAiUrl = "/v1/api/diet/foods/ask-ai";
   static const doctorDietFoodRecommendationsUrl = "/v1/api/diet/foods/recommendations";
+  static const dietFoodRecipeUrl = "/v1/api/diet/foods/recipe"; // ?foodItemId=&name=
 
   /*Family links (people with their own Yira account)*/
   static const familyCodeUrl = "/v1/api/auth/family/code";
