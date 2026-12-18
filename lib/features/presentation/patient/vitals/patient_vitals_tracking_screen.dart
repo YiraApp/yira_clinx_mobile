@@ -1070,7 +1070,8 @@ class _PatientVitalsTrackingScreenState extends State<PatientVitalsTrackingScree
   }
 
   Widget _buildLastRecordedHeader(bool isDark, bool isTab) {
-    final lastRecorded = _getLastRecordedVitalsDate() ?? 'Recently recorded';
+    final hasVitals = _vitalsHistory.isNotEmpty || _currentVitals.values.any((v) => v.trim().isNotEmpty && v.trim() != '--');
+    final lastRecorded = _getLastRecordedVitalsDate() ?? (hasVitals ? 'Recently recorded' : 'No vitals recorded yet');
 
     return Container(
       width: double.infinity,

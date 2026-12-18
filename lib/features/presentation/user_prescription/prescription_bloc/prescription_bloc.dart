@@ -15,6 +15,20 @@ import 'package:yiraclinics/features/use_cases/ge_prescription_use_case.dart';
 part 'prescription_event.dart';
 part 'prescription_state.dart';
 
+/// Whether the patient added this prescription themself: no doctor is attached
+/// to it. A doctor can issue a prescription without an appointment; that one is
+/// still the doctor's, so the patient can't remove it.
+bool isPatientAddedPrescription(Map<String, dynamic> p) {
+  final doc = p['Doctor'];
+  final doctorId = p['DoctorId']?.toString().trim() ?? '';
+  return doc is! Map ||
+      doctorId.isEmpty ||
+      p['isManual'] == true ||
+      p['IsManual'] == true ||
+      p['isPatientManual'] == true ||
+      p['IsPatientManual'] == true;
+}
+
 class MedicationBloc extends Bloc<MedicationEvent, MedicationState> {
   final GetPrescriptionUseCase getMedicationSummary;
   final ApiClient _apiClient = ApiClient();
@@ -217,12 +231,7 @@ class MedicationBloc extends Bloc<MedicationEvent, MedicationState> {
 
                 final pdfUrl = (p['PdfUrl'] ?? p['pdfUrl'] ?? '').toString();
 
-                final bool isSelf = (doc == null || doc is! Map || (p['DoctorId'] == null || p['DoctorId'].toString().trim().isEmpty)) ||
-                    (p['AppointmentId'] == null || p['AppointmentId'].toString().trim().isEmpty) ||
-                    p['isManual'] == true ||
-                    p['IsManual'] == true ||
-                    p['isPatientManual'] == true ||
-                    p['IsPatientManual'] == true;
+                final bool isSelf = isPatientAddedPrescription(p);
 
                 realList.add({
                   "id": (p['Id'] ?? p['id'] ?? '').toString(),

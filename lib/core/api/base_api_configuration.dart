@@ -18,6 +18,33 @@ class EnvironmentService {
   /// does): when set, every run and build talks to it, whatever APP_ENV says.
   static const String backendUrlOverride = String.fromEnvironment('BACKEND_URL');
 
+  /// WEB_URL from .env: the website that links made in the app open (the doctor QR code).
+  /// When unset, the website that uses the same server as the app ([webBaseUrlFor]).
+  static const String webUrlOverride = String.fromEnvironment('WEB_URL');
+
+  static const String productionWebUrl = "https://clinix.yira.ai";
+  static const String devWebUrl = "https://clinicsdev-a4hpd8fkg8e6cmbs.centralindia-01.azurewebsites.net";
+  static const String qaWebUrl = "https://clinicxweb-qa.azurewebsites.net";
+
+  /// The website for links made in the app, so they open the same database the app uses.
+  static String get webBaseUrl {
+    final override = webUrlOverride.trim();
+    if (override.isNotEmpty) return override.replaceAll(RegExp(r'/+$'), '');
+    return webBaseUrlFor(config.accountBaseUrl);
+  }
+
+  /// Production server -> clinix.yira.ai, QA server -> the QA website, dev server or a
+  /// local backend (both on the dev database) -> the dev website (clinicsdev).
+  @visibleForTesting
+  static String webBaseUrlFor(String apiBaseUrl) {
+    final host = Uri.tryParse(apiBaseUrl)?.host.toLowerCase() ?? '';
+    if (host == Uri.parse(productionBaseUrl).host) return productionWebUrl;
+    if (host == 'clinicx-api-qa.azurewebsites.net') return qaWebUrl;
+    final isLocal = host == 'localhost' || RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(host);
+    if (host == 'clinicx-api-dev.azurewebsites.net' || isLocal) return devWebUrl;
+    return productionWebUrl;
+  }
+
   /// Release builds use production; debug runs use the local backend, unless BACKEND_URL is set.
   /// Override with --dart-define=APP_ENV=local|dev|qa|production.
   static Environment get buildEnvironment {

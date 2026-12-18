@@ -37,6 +37,22 @@ class PatientDocumentsScreen extends StatefulWidget {
   State<PatientDocumentsScreen> createState() => _PatientDocumentsScreenState();
 }
 
+/// The filter chip a record belongs to. Every record is in exactly one chip, so
+/// the chip counts add up to "All": a category with no chip of its own
+/// ("Clinical", "Diet Plan", "Health Checkup", "General", none) is in "Other".
+@visibleForTesting
+String healthRecordFilterOf(String category) {
+  final c = category.toLowerCase();
+  if (c.contains('insurance')) return 'Insurance Card';
+  if (c.contains('prescription')) return 'Prescription';
+  if (c.contains('discharge')) return 'Discharge Summary';
+  if (c.contains('scan') || c.contains('imaging') || c.contains('radiology') || c.contains('x-ray') || c.contains('xray')) {
+    return 'Scan / Imaging';
+  }
+  if (c.contains('lab') || c.contains('report')) return 'Lab Report';
+  return 'Other';
+}
+
 class _PatientDocumentsScreenState extends State<PatientDocumentsScreen> {
   final TextEditingController _searchController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
@@ -389,13 +405,7 @@ class _PatientDocumentsScreenState extends State<PatientDocumentsScreen> {
             final descStr = (doc.description ?? '').toLowerCase();
             final q = _searchQuery.toLowerCase().trim();
 
-            if (_selectedCategory != 'All') {
-              final selectedLow = _selectedCategory.toLowerCase();
-              final isMatch = catStr.contains(selectedLow) ||
-                  (selectedLow.contains('scan') && (catStr.contains('imaging') || catStr.contains('scan') || catStr.contains('radiology'))) ||
-                  (selectedLow.contains('lab') && (catStr.contains('lab') || catStr.contains('report')));
-              if (!isMatch) return false;
-            }
+            if (_selectedCategory != 'All' && healthRecordFilterOf(doc.category) != _selectedCategory) return false;
 
             if (q.isNotEmpty) {
               return titleStr.contains(q) || hospStr.contains(q) || docNameStr.contains(q) || catStr.contains(q) || descStr.contains(q);
@@ -421,7 +431,7 @@ class _PatientDocumentsScreenState extends State<PatientDocumentsScreen> {
               elevation: 0,
               backgroundColor: theme.scaffoldBackgroundColor,
               title: const FitText(
-                'Medical Documents',
+                'Health Records',
                 style: TextStyle(
                   fontFamily: appPoppinFont,
                   fontWeight: FontWeight.bold,
@@ -532,16 +542,9 @@ class _PatientDocumentsScreenState extends State<PatientDocumentsScreen> {
                         final category = _categoryFilters[index];
                         final isSelected = _selectedCategory.toLowerCase() == category.toLowerCase();
 
-                        int catCount = allDocs.length;
-                        if (category != 'All') {
-                          final selectedLow = category.toLowerCase();
-                          catCount = allDocs.where((d) {
-                            final c = d.category.toLowerCase();
-                            return c.contains(selectedLow) ||
-                                (selectedLow.contains('scan') && (c.contains('imaging') || c.contains('scan'))) ||
-                                (selectedLow.contains('lab') && (c.contains('lab') || c.contains('report')));
-                          }).length;
-                        }
+                        final catCount = category == 'All'
+                            ? allDocs.length
+                            : allDocs.where((d) => healthRecordFilterOf(d.category) == category).length;
 
                         return Padding(
                           padding: const EdgeInsets.only(right: 8.0),

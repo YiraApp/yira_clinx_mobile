@@ -10,6 +10,9 @@ import 'core/local/global_session.dart';
 import 'core/services/notification_services/notification_services.dart';
 import 'features/app_gate_way/app_gate_way.dart';
 import 'features/presentation/patient/documents/share_into_yira.dart';
+import 'features/presentation/patient/share/shared_profile_links.dart';
+import 'package:yiraclinics/features/presentation/patient/doctors/doctor_links.dart';
+import 'package:yiraclinics/features/presentation/patient/lab_packages/package_links.dart';
 import 'features/presentation/medication_popup/medication_popup_overlay.dart';
 
 /// Entry point for the floating medicine reminder shown over other apps
@@ -39,6 +42,11 @@ void main() async {
     GlobalSession.instance.initializePlatformTelemetry();
     // PDFs and photos shared into Yira from other apps.
     unawaited(ShareIntoYira.instance.start());
+    // "Share my profile" links tapped in other apps.
+    SharedProfileLinks.instance.start();
+    // Doctor QR / Share QR links (connect with the doctor).
+    DoctorLinks.instance.start();
+    PackageLinks.instance.start();
     runApp(const AppGateway());
     // Saved for the floating medicine popup, whose engine cannot read it.
     WidgetsBinding.instance.addPostFrameCallback((_) => MedicationPopupService.cacheScreenMetrics());
@@ -46,6 +54,10 @@ void main() async {
     debugPrint('Initialization error: $e');
     GlobalSession.instance.initializePlatformTelemetry();
     unawaited(ShareIntoYira.instance.start());
+    SharedProfileLinks.instance.start();
+    // Doctor QR / Share QR links (connect with the doctor).
+    DoctorLinks.instance.start();
+    PackageLinks.instance.start();
     runApp(const AppGateway());
   }
 }

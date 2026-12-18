@@ -59,6 +59,9 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+            <!-- Links reach Flutter through app_links (see OpenSharedLinkActivity), not as
+                 Navigator routes -->
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="false" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -91,6 +94,29 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/pdf" />
                 <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
+
+        <!-- "Share my profile" links, doctor QR / Share QR links (the booking page with a
+             doctor chosen) and shared lab package links open the app when it is installed, or
+             the web page when it is not.
+             Android checks https://clinix.yira.ai/.well-known/assetlinks.json for this app
+             before it skips the browser. See OpenSharedLinkActivity.kt. Debug builds also take
+             the dev website's links (src/debug/AndroidManifest.xml). -->
+        <activity
+            android:name=".OpenSharedLinkActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="clinix.yira.ai" android:pathPrefix="/shared-profile/" />
+                <data android:scheme="https" android:host="clinix.yira.ai" android:pathPrefix="/book-appointment/" />
+                <data android:scheme="https" android:host="clinix.yira.ai" android:pathPrefix="/patient/packages/" />
             </intent-filter>
         </activity>
 

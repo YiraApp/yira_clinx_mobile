@@ -102,6 +102,22 @@ void main() {
     });
   });
 
+  group('PatientDietPlanSummary.isActive', () {
+    test('a plan that is on and not ended is active', () {
+      expect(PatientDietPlanSummary.fromJson({'id': 1, 'status': 'active', 'isExpired': false}).isActive, isTrue);
+    });
+
+    test('a plan past its end date is not active, though the server still says active', () {
+      final ended = PatientDietPlanSummary.fromJson({'id': 2, 'status': 'active', 'endDate': '2026-12-07', 'isExpired': true});
+      expect(ended.isActive, isFalse);
+      expect(ended.isExpired, isTrue);
+    });
+
+    test('a paused plan is not active', () {
+      expect(PatientDietPlanSummary.fromJson({'id': 3, 'status': 'paused'}).isActive, isFalse);
+    });
+  });
+
   group('DoctorMealItemInput.fromTemplateMeal', () {
     test('maps weights and food details, and round-trips through toJson', () {
       final item = DoctorMealItemInput.fromTemplateMeal({

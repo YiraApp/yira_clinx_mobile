@@ -1,11 +1,25 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+
 import 'package:yiraclinics/core/widgets/ios_icons.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:yiraclinics/core/api/base_api_configuration.dart';
 import 'package:yiraclinics/core/common_size_helpers/common_size_helpers.dart';
 import 'package:yiraclinics/core/constants/constants.dart';
 import 'package:yiraclinics/features/domain/entities/provider_profile/provider_profile_entity.dart';
+
+/// The public booking page for this doctor at their hospital, on the website that uses
+/// the same server as the app (production: clinix.yira.ai), with the doctor chosen.
+String doctorBookingLink(int? hospitalId, String doctorId, {String? webBaseUrl}) {
+  final base = webBaseUrl ?? EnvironmentService.webBaseUrl;
+  final hospital = hospitalId != null ? '/$hospitalId' : '';
+  return '$base/book-appointment$hospital?doctorId=${Uri.encodeQueryComponent(doctorId)}';
+}
 
 class DoctorQrCodeSheet extends StatelessWidget {
   final ProviderProfileEntity profile;
@@ -19,6 +33,63 @@ class DoctorQrCodeSheet extends StatelessWidget {
       backgroundColor: Colors.transparent,
       builder: (_) => DoctorQrCodeSheet(profile: profile),
     );
+  }
+
+  /// Opens the phone's share menu (WhatsApp, Gmail, SMS and other apps) with
+  /// the profile text. If the menu can't open, copies the text instead.
+  static Future<void> _share(BuildContext buttonContext, String text, String qrData) async {
+    final messenger = ScaffoldMessenger.maybeOf(buttonContext);
+    final box = buttonContext.findRenderObject() as RenderBox?;
+    final origin = box != null && box.hasSize ? box.localToGlobal(Offset.zero) & box.size : null;
+    try {
+      // The QR picture goes with the text: where the link can't open the app (Teams,
+      // a computer), the patient scans it in Yira or opens it with Yira Health.
+      final qrImage = await _qrImage(qrData);
+      await SharePlus.instance.share(ShareParams(
+        text: text,
+        subject: 'Doctor profile',
+        files: qrImage == null ? null : [qrImage],
+        sharePositionOrigin: origin,
+      ));
+    } catch (e) {
+      debugPrint('[DoctorQrCodeSheet] Share failed: $e');
+      await Clipboard.setData(ClipboardData(text: text));
+      messenger?.showSnackBar(const SnackBar(
+        content: Text("Couldn't open sharing. The profile link is copied instead."),
+        behavior: SnackBarBehavior.floating,
+      ));
+    }
+  }
+
+  /// The QR code as a PNG on white, so it scans on any chat background.
+  static Future<XFile?> _qrImage(String data) async {
+    try {
+      const qrSize = 640.0;
+      const margin = 56.0;
+      const full = qrSize + margin * 2;
+      final painter = QrPainter(
+        data: data,
+        version: QrVersions.auto,
+        gapless: true,
+        eyeStyle: const QrEyeStyle(eyeShape: QrEyeShape.square, color: Color(0xFF121212)),
+        dataModuleStyle: const QrDataModuleStyle(dataModuleShape: QrDataModuleShape.square, color: Color(0xFF121212)),
+      );
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      canvas.drawRect(const Rect.fromLTWH(0, 0, full, full), Paint()..color = Colors.white);
+      canvas.translate(margin, margin);
+      painter.paint(canvas, const Size(qrSize, qrSize));
+      final image = await recorder.endRecording().toImage(full.toInt(), full.toInt());
+      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+      if (bytes == null) return null;
+      final file = File('${(await getTemporaryDirectory()).path}/yira_doctor_qr.png');
+      await file.writeAsBytes(bytes.buffer.asUint8List(), flush: true);
+      return XFile(file.path, mimeType: 'image/png', name: 'yira_doctor_qr.png');
+    } catch (e) {
+      debugPrint('[DoctorQrCodeSheet] Could not make the QR picture: $e');
+      return null;
+    }
   }
 
   String _getInitials(String name) {
@@ -49,7 +120,7 @@ class DoctorQrCodeSheet extends StatelessWidget {
         profile.id?.toString() ??
         profile.registrationNumber ??
         doctorName.replaceAll(' ', '_');
-    final String qrPayload = "https://yiraclinics.com/doctor/$doctorUniqueId";
+    final String qrPayload = doctorBookingLink(profile.hospitalId, doctorUniqueId);
 
     return Container(
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
@@ -283,25 +354,24 @@ class DoctorQrCodeSheet extends StatelessWidget {
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: () {
-                    Navigator.pop(context);
-                    Clipboard.setData(ClipboardData(text: "Doctor: $doctorName\nSpecialty: $specialty\nProfile: $qrPayload"));
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text("Doctor QR card information ready to share"),
-                        behavior: SnackBarBehavior.floating,
+                // Builder: the share menu on iPad opens from this button.
+                child: Builder(
+                  builder: (buttonContext) => ElevatedButton.icon(
+                    onPressed: () => _share(
+                      buttonContext,
+                      "Doctor: $doctorName\nSpecialty: $specialty\nProfile: $qrPayload\n"
+                          "To add the doctor in the Yira app, tap the link or scan this QR code in Yira.",
+                      qrPayload,
+                    ),
+                    icon: const Icon(IosIcons.share_rounded, size: 16),
+                    label: const Text("Share QR"),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: primaryColor,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
                       ),
-                    );
-                  },
-                  icon: const Icon(IosIcons.share_rounded, size: 16),
-                  label: const Text("Share Profile"),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: primaryColor,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
                     ),
                   ),
                 ),

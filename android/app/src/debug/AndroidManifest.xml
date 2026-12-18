@@ -4,4 +4,20 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <application>
+        <!-- Debug builds also open the dev website's share, doctor and lab package links, for testing on
+             the dev server. No autoVerify: the dev site has no assetlinks.json, so turn the
+             links on for the app in Android settings (Open by default > Add link) or with
+             adb shell pm set-app-links-user-selection. Release builds never see this. -->
+        <activity android:name=".OpenSharedLinkActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="clinicsdev-a4hpd8fkg8e6cmbs.centralindia-01.azurewebsites.net" android:pathPrefix="/shared-profile/" />
+                <data android:scheme="https" android:host="clinicsdev-a4hpd8fkg8e6cmbs.centralindia-01.azurewebsites.net" android:pathPrefix="/book-appointment/" />
+                <data android:scheme="https" android:host="clinicsdev-a4hpd8fkg8e6cmbs.centralindia-01.azurewebsites.net" android:pathPrefix="/patient/packages/" />
+            </intent-filter>
+        </activity>
+    </application>
 </manifest>

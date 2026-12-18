@@ -24,6 +24,9 @@ import 'package:yiraclinics/core/utils/utils.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:yiraclinics/features/presentation/auth/on_boarding/on_boarding_bloc/on_boarding_bloc.dart';
 import 'package:yiraclinics/features/presentation/patient/documents/share_into_yira.dart';
+import 'package:yiraclinics/features/presentation/patient/share/shared_profile_links.dart';
+import 'package:yiraclinics/features/presentation/patient/doctors/doctor_links.dart';
+import 'package:yiraclinics/features/presentation/patient/lab_packages/package_links.dart';
 import 'package:yiraclinics/features/presentation/splash/auth_bloc/auth_bloc.dart';
 import 'package:yiraclinics/features/presentation/theme/theme_bloc/theme_bloc.dart';
 
@@ -432,8 +435,12 @@ class _RouteLoggingObserver extends NavigatorObserver {
     NavigationService.currentRoute = routeName;
     final filePath = _getFilePath(routeName);
     debugPrint("[ROUTE_NAVIGATED] Pushed Route: $routeName (args: ${route.settings.arguments}) | File: $filePath");
-    // A report shared before sign-in opens once the patient reaches home.
+    // A report shared before sign-in opens once a patient reaches home; a share link
+    // tapped while the app starts opens once start-up ends (it needs no sign-in).
     ShareIntoYira.instance.check();
+    SharedProfileLinks.instance.check();
+    DoctorLinks.instance.check();
+    PackageLinks.instance.check();
   }
 
   @override
@@ -456,6 +463,9 @@ class _RouteLoggingObserver extends NavigatorObserver {
       final filePath = _getFilePath(routeName);
       debugPrint("[ROUTE_NAVIGATED] Replaced Route to: $routeName | File: $filePath");
       ShareIntoYira.instance.check();
+      SharedProfileLinks.instance.check();
+      DoctorLinks.instance.check();
+      PackageLinks.instance.check();
     }
   }
 }

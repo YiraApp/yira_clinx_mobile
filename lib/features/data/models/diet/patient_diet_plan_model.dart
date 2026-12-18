@@ -473,7 +473,9 @@ class PatientDietPlanSummary {
     this.createdAt,
   });
 
-  bool get isActive => status.trim().toLowerCase() == 'active';
+  /// Turned on and not past its end date. The server keeps an ended plan's
+  /// status as active and only sets [isExpired].
+  bool get isActive => status.trim().toLowerCase() == 'active' && !isExpired;
 
   String get clinicName => (hospitalName ?? '').trim().isNotEmpty ? hospitalName! : organizationName;
 

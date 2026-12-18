@@ -10,6 +10,7 @@ import 'package:yiraclinics/core/local/shared_preferences.dart';
 import 'package:yiraclinics/core/navigation_services/navigation_services.dart';
 import 'package:yiraclinics/core/services/share_into_yira/shared_report.dart';
 import 'package:yiraclinics/di/dependency_injection.dart';
+import 'package:yiraclinics/features/presentation/patient/doctors/doctor_links.dart';
 import 'package:yiraclinics/features/presentation/patient/documents/patient_documents_screen.dart';
 
 /// Whether a shared report can open now.
@@ -198,6 +199,18 @@ class ShareIntoYira {
   static Future<void> openUploadFlow(SharedReport report) async {
     final navigator = NavigationService.navigatorKey.currentState;
     if (navigator == null) return;
+    // A doctor's Share QR image opened with Yira Health: add the doctor, as Scan
+    // doctor QR does, instead of uploading the picture.
+    final photos = [for (final f in report.usable) if (f.kind == SharedFileKind.photo) f.path];
+    if (photos.isNotEmpty && photos.length == report.usable.length) {
+      final doctor = await DoctorLinks.doctorInPhotos(photos);
+      if (doctor != null) {
+        await report.discard();
+        await DoctorLinks.openConnect(doctor);
+        return;
+      }
+      if (!navigator.mounted) return;
+    }
     if (!report.hasUsable) {
       await showDialog<void>(
         context: navigator.context,

@@ -1,19 +1,13 @@
 import 'package:yiraclinics/core/widgets/ios_icons.dart';
-import 'dart:convert';
-import 'dart:io';
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:yiraclinics/core/api/api_client.dart';
 import 'package:yiraclinics/core/constants/constants.dart';
-import 'package:yiraclinics/core/local/global_session.dart';
 import 'package:yiraclinics/core/services/permission_helper.dart';
-import 'package:yiraclinics/core/urls/urls.dart';
-import 'package:yiraclinics/di/dependency_injection.dart';
+import 'package:yiraclinics/core/services/doctor_link/doctor_link.dart';
+import 'package:yiraclinics/features/presentation/patient/doctors/doctor_connect.dart';
 
 class ScanDoctorQrSheet extends StatefulWidget {
   final Function(Map<String, dynamic> linkedDoctor)? onDoctorLinked;
@@ -189,110 +183,39 @@ class _ScanDoctorQrSheetState extends State<ScanDoctorQrSheet> with SingleTicker
       _errorMessage = null;
     });
 
-    String cleanDoctorId = raw;
-    if (cleanDoctorId.contains('/doctor/')) {
-      cleanDoctorId = cleanDoctorId.split('/doctor/')[1].split('?')[0].split('/')[0].trim();
-    }
-    cleanDoctorId = cleanDoctorId.replaceAll(RegExp(r'^[/#]+|[/#]+$'), '');
-
-    final currentUser = GlobalSession.instance.userNotifier.value;
-    final token = currentUser?.data?.accessToken ?? '';
-    final orgId = currentUser?.data?.latestOrgId ?? 9;
-    final hospitalId = currentUser?.data?.latestHospitalId ?? 11;
+    final link = doctorLinkFromCode(raw);
 
     try {
-      final response = await sl<ApiClient>().account(showSuccessSnack: false).post(
-        '/v1/api/auth/provider/profile',
-        data: {
-          "doctorId": cleanDoctorId,
-          "hospitalId": hospitalId,
-          "orgId": orgId,
-        },
-        options: Options(
-          headers: {HttpHeaders.authorizationHeader: 'Bearer $token'},
-        ),
-      );
+      final realDoctor = link == null ? null : await DoctorConnect.findDoctor(link);
+      if (realDoctor != null) {
+        await DoctorConnect.connect(realDoctor);
 
-      if (response.statusCode == 200 && response.data != null) {
-        final resData = response.data;
-        final docData = resData['data'] is Map<String, dynamic> ? resData['data'] : (resData is Map<String, dynamic> ? resData : null);
-
-        if (docData != null) {
-          final doctorUserId = (docData['userId'] ?? docData['doctorId'] ?? cleanDoctorId).toString().trim();
-          final doctorHospId = (docData['hospitalId'] != null && docData['hospitalId'] != 0) ? docData['hospitalId'] : hospitalId;
-          final doctorOrgId = (docData['orgId'] != null && docData['orgId'] != 0) ? docData['orgId'] : orgId;
-
-          final photoUrl = (docData['imagePath'] ?? docData['ImagePath'] ?? docData['photoUrl'] ?? docData['photo'] ?? docData['profilePicture'] ?? docData['profilePhoto'] ?? docData['avatar'] ?? '').toString().trim();
-
-          final realDoctor = {
-            'id': doctorUserId,
-            'doctorId': doctorUserId,
-            'name': docData['displayName'] ?? docData['name'] ?? 'Dr. ${docData['firstName'] ?? ''} ${docData['lastName'] ?? ''}'.trim(),
-            'specialty': docData['specialty'] ?? 'Specialist',
-            'department': docData['department'] ?? 'General Outpatient',
-            'hospitalName': docData['hospitalName'] ?? 'Yira Clinx Medical Center',
-            'hospitalId': doctorHospId,
-            'orgId': doctorOrgId,
-            'qualification': docData['qualification'] ?? 'MBBS',
-            'experience': docData['experience'] ?? '',
-            'consultationFee': docData['consultationFee'] ?? 500,
-            'phoneNumber': docData['phoneNumber'] ?? docData['phone'] ?? '',
-            'email': docData['email'] ?? '',
-            'imagePath': photoUrl,
-            'photo': photoUrl,
-            'isLinked': true,
-            'linkedAt': DateTime.now().toIso8601String(),
-          };
-
-          await _saveDoctorLocally(realDoctor);
-
-          try {
-            await sl<ApiClient>().account(showSuccessSnack: false).post(
-              URLs.patientAccessConnectByQrUrl,
-              data: {
-                "doctorId": doctorUserId,
-                "hospitalId": doctorHospId,
-                "orgId": doctorOrgId,
-                "patientUserId": currentUser?.data?.id,
-              },
-              options: Options(
-                headers: {HttpHeaders.authorizationHeader: 'Bearer $token'},
-              ),
-            );
-            debugPrint("[ScanDoctorQrSheet] Patient successfully linked with doctor on backend DB.");
-          } catch (e) {
-            debugPrint("[ScanDoctorQrSheet] Background sync connecting patient to doctor on backend: $e");
-          }
-
-
-
-          if (widget.onDoctorLinked != null) {
-            widget.onDoctorLinked!(realDoctor);
-          }
-          if (mounted) {
-            Navigator.pop(context);
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                backgroundColor: const Color(0xFF059669),
-                behavior: SnackBarBehavior.floating,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                content: Row(
-                  children: [
-                    const Icon(IosIcons.check_circle_rounded, color: Colors.white),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Connected with ${realDoctor['name']} successfully!',
-                        style: const TextStyle(fontFamily: appPoppinFont, fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          }
-          return;
+        if (widget.onDoctorLinked != null) {
+          widget.onDoctorLinked!(realDoctor);
         }
+        if (mounted) {
+          Navigator.pop(context);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: const Color(0xFF059669),
+              behavior: SnackBarBehavior.floating,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              content: Row(
+                children: [
+                  const Icon(IosIcons.check_circle_rounded, color: Colors.white),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Connected with ${realDoctor['name']} successfully!',
+                      style: const TextStyle(fontFamily: appPoppinFont, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+        return;
       }
 
       setState(() {
@@ -311,29 +234,6 @@ class _ScanDoctorQrSheetState extends State<ScanDoctorQrSheet> with SingleTicker
         });
       }
     }
-  }
-
-  Future<void> _saveDoctorLocally(Map<String, dynamic> doctor) async {
-    try {
-      final currentUser = GlobalSession.instance.userNotifier.value;
-      final patientId = (currentUser?.data?.id ?? '').toString().trim();
-      final linkedStorageKey = patientId.isNotEmpty ? 'patient_linked_doctors_$patientId' : 'patient_linked_doctors';
-      final unlinkedStorageKey = patientId.isNotEmpty ? 'patient_unlinked_doctors_$patientId' : 'patient_unlinked_doctors';
-
-      final prefs = await SharedPreferences.getInstance();
-      final existingStr = prefs.getString(linkedStorageKey) ?? '[]';
-      final List<dynamic> list = jsonDecode(existingStr);
-      list.removeWhere((item) => item['doctorId'] == doctor['doctorId'] || item['id'] == doctor['id']);
-      list.insert(0, doctor);
-      await prefs.setString(linkedStorageKey, jsonEncode(list));
-
-      // Remove from user's unlinked blacklist so re-scanned doctor displays properly
-      final unlinkedList = prefs.getStringList(unlinkedStorageKey) ?? [];
-      final docId = (doctor['doctorId'] ?? doctor['id'] ?? '').toString().trim();
-      final docName = (doctor['name'] ?? '').toString().trim();
-      unlinkedList.removeWhere((item) => item == docId || item == docName);
-      await prefs.setStringList(unlinkedStorageKey, unlinkedList);
-    } catch (_) {}
   }
 
   @override

@@ -1,6 +1,7 @@
 import 'package:yiraclinics/core/widgets/fit_text.dart';
 import 'package:yiraclinics/core/widgets/ios_icons.dart';
 import 'package:yiraclinics/core/widgets/medical_loader.dart';
+import 'dart:async';
 import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -9,10 +10,13 @@ import 'package:geocoding/geocoding.dart' as geo;
 import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:yiraclinics/core/api/api_client.dart';
 import 'package:yiraclinics/core/common_widgets/in_app_document_viewer.dart';
 import 'package:yiraclinics/core/constants/constants.dart';
 import 'package:yiraclinics/core/local/global_session.dart';
+import 'package:yiraclinics/core/services/package_link/package_link.dart';
 import 'package:yiraclinics/core/services/payment/razorpay_payment_service.dart';
 import 'package:yiraclinics/core/urls/urls.dart';
 import 'package:yiraclinics/di/dependency_injection.dart';
@@ -61,6 +65,140 @@ String _errorText(Object e, String fallback) {
 Options _auth() {
   final token = GlobalSession.instance.userNotifier.value?.data?.accessToken ?? '';
   return Options(headers: {HttpHeaders.authorizationHeader: 'Bearer $token'});
+}
+
+/// A lab package found for a shared package link, with the pincode it was offered in.
+typedef LabPackageMatch = ({Map<String, dynamic> package, String pincode});
+
+/// The pincode the Packages tab showed packages for last (located or typed).
+const String _lastPincodeKey = 'lab_packages_last_pincode';
+
+/// The package with [id] for a shared package link, or null when it can't be found. The
+/// server returns that one package from any area, bookable where its rules allow, for the
+/// patient's area: the one the Packages tab showed last, else where the phone is (only if
+/// location is already allowed: nothing is asked), else their saved address.
+///
+/// A server without that lookup answers with its area list instead; the package is then
+/// looked for in those same areas, one after the other.
+Future<LabPackageMatch?> findLabPackage(String id) async {
+  String? last;
+  try {
+    last = (await SharedPreferences.getInstance()).getString(_lastPincodeKey);
+  } catch (_) {}
+  String? located;
+  var locatedLooked = false;
+  Future<String?> locate() async {
+    if (!locatedLooked) {
+      locatedLooked = true;
+      located = await _quietLocationPincode();
+    }
+    return located;
+  }
+
+  final here = (last != null && last.isNotEmpty) ? last : await locate();
+  final data = await _labPackagesData({'packageId': int.tryParse(id) ?? id, 'pincode': ?here});
+  if (data != null && data.containsKey('package')) {
+    final pkg = data['package'];
+    if (pkg is! Map) {
+      debugPrint('[LabPackages] Package $id is gone or not shown in the app.');
+      return null;
+    }
+    return (package: Map<String, dynamic>.from(pkg), pincode: data['pincode']?.toString() ?? '');
+  }
+
+  // An older server: look through its area lists
+  final tried = <String?>{here};
+  var match = data == null ? null : _labPackageIn(data, id);
+  for (final pincode in [if (match == null) await locate(), null]) {
+    if (match != null || !tried.add(pincode)) continue;
+    final list = await _labPackagesData({'pincode': ?pincode});
+    if (list != null) match = _labPackageIn(list, id);
+  }
+  if (match == null) debugPrint('[LabPackages] Package $id is not offered in ${tried.length} area(s) tried.');
+  return match;
+}
+
+Future<Map<dynamic, dynamic>?> _labPackagesData(Map<String, dynamic> body) async {
+  final res = await sl<ApiClient>().account(showSuccessSnack: false).post(URLs.labPackagesUrl, data: body, options: _auth());
+  final data = (res.data is Map) ? res.data['data'] : null;
+  return data is Map ? data : null;
+}
+
+/// The package with [id] in an area list (the area's packages, then the default hospital's).
+LabPackageMatch? _labPackageIn(Map<dynamic, dynamic> data, String id) {
+  final usedPincode = data['pincode']?.toString() ?? '';
+  final fallback = data['fallback'] is Map ? data['fallback'] as Map : null;
+  for (final list in [data['packages'], fallback?['packages']]) {
+    if (list is! List) continue;
+    for (final m in list.whereType<Map>()) {
+      if (m['id']?.toString() == id) return (package: Map<String, dynamic>.from(m), pincode: usedPincode);
+    }
+  }
+  return null;
+}
+
+/// The pincode where the phone is, without asking for anything: null when location is
+/// off, not allowed yet, or can't be turned into a pincode.
+Future<String?> _quietLocationPincode() async {
+  try {
+    if (!await Geolocator.isLocationServiceEnabled()) return null;
+    final permission = await Geolocator.checkPermission();
+    if (permission != LocationPermission.always && permission != LocationPermission.whileInUse) return null;
+    // As the Packages tab: a fresh fix, else the last known one.
+    Position? position;
+    try {
+      position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.medium, timeLimit: Duration(seconds: 10)),
+      );
+    } catch (_) {
+      position = await Geolocator.getLastKnownPosition();
+    }
+    if (position == null) return null;
+    final places = await geo.Geocoding().placemarkFromCoordinates(position.latitude, position.longitude).timeout(const Duration(seconds: 8));
+    for (final place in places) {
+      final pin = (place.postalCode ?? '').replaceAll(RegExp(r'\s'), '');
+      if (RegExp(r'^[1-9]\d{5}$').hasMatch(pin)) return pin;
+    }
+  } catch (e) {
+    debugPrint('[LabPackages] No pincode from the location: $e');
+  }
+  return null;
+}
+
+/// Opens a lab package's page, as from the Packages tab. Returns the order number once paid.
+Future<String?> openLabPackagePage(NavigatorState navigator, Map<String, dynamic> package, {String pincode = ''}) =>
+    navigator.push<String>(MaterialPageRoute(builder: (_) => _LabPackageDetailsPage(package: package, pincode: pincode)));
+
+/// What Share sends: the package, its price and its link (which opens it in the app).
+@visibleForTesting
+String labPackageShareText(Map<String, dynamic> pkg, {String? webBaseUrl}) {
+  final name = (pkg['name'] ?? 'Lab package').toString().trim();
+  final price = _num(pkg['price']);
+  final original = pkg['mrp'] == null ? 0.0 : _num(pkg['mrp']);
+  final gstPct = _num(pkg['gstPercentage']);
+  final off = _offPercent(original, price);
+  final priceLine = StringBuffer(_priceLabel(price));
+  if (price > 0 && gstPct > 0) priceLine.write(' + ${_pct(gstPct)}% GST');
+  if (off > 0) priceLine.write(' (MRP ${_money(original)}, $off% off)');
+  return '$name\n$priceLine\n${labPackageLink(pkg['id'], webBaseUrl: webBaseUrl)}\n'
+      'Open the link to see the tests and book in the Yira Health app.';
+}
+
+Future<void> _sharePackage(BuildContext buttonContext, Map<String, dynamic> pkg) async {
+  final messenger = ScaffoldMessenger.maybeOf(buttonContext);
+  final box = buttonContext.findRenderObject() as RenderBox?;
+  final origin = box != null && box.hasSize ? box.localToGlobal(Offset.zero) & box.size : null;
+  final text = labPackageShareText(pkg);
+  try {
+    await SharePlus.instance.share(ShareParams(text: text, subject: (pkg['name'] ?? 'Lab package').toString(), sharePositionOrigin: origin));
+  } catch (e) {
+    debugPrint('[LabPackages] Share failed: $e');
+    await Clipboard.setData(ClipboardData(text: text));
+    messenger?.showSnackBar(const SnackBar(
+      content: Text("Couldn't open sharing. The package link is copied instead."),
+      behavior: SnackBarBehavior.floating,
+    ));
+  }
 }
 
 /// Patient tab: lab packages offered in the patient's pincode, bought at a hospital of their
@@ -142,6 +280,9 @@ class _PatientLabPackagesScreenState extends State<PatientLabPackagesScreen> {
       final fallback = (data is Map && data['fallback'] is Map) ? data['fallback'] as Map : null;
       final fallbackList = (fallback != null && fallback['packages'] is List) ? fallback['packages'] as List : const [];
       final fallbackHospital = (fallback != null && fallback['hospital'] is Map) ? fallback['hospital'] as Map : null;
+      if (usedPincode.isNotEmpty) {
+        unawaited(SharedPreferences.getInstance().then((prefs) => prefs.setString(_lastPincodeKey, usedPincode)).catchError((Object _) => false));
+      }
       if (!mounted) return;
       setState(() {
         _packagesLoadedOnce = true;
@@ -1904,6 +2045,22 @@ class _LabPackageDetailsPageState extends State<_LabPackageDetailsPage> {
                 ),
               ),
             ),
+            actions: [
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: Material(
+                  color: Colors.black.withValues(alpha: 0.22),
+                  shape: const CircleBorder(),
+                  child: Builder(
+                    builder: (buttonContext) => IconButton(
+                      tooltip: 'Share',
+                      icon: const Icon(IosIcons.share_rounded, color: Colors.white, size: 20),
+                      onPressed: () => _sharePackage(buttonContext, pkg),
+                    ),
+                  ),
+                ),
+              ),
+            ],
             flexibleSpace: LayoutBuilder(
               builder: (context, box) {
                 final collapsed = box.maxHeight <= kToolbarHeight + MediaQuery.paddingOf(context).top + 8;

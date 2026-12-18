@@ -89,6 +89,8 @@ class URLs {
 
   /*Share my profile (web links for doctors not on Yira)*/
   static const profileShareLinksUrl = "/v1/api/auth/patient/share-links";
+  /// GET {base}/{token}: what a share link shows. Public, no login.
+  static const sharedProfileUrl = "/v1/api/auth/shared-profile";
   /// GET {base}/{patientId}/past-records?appointmentId=&hospitalId=
   static const providerPatientsUrl = "/v1/api/auth/provider/patients";
 

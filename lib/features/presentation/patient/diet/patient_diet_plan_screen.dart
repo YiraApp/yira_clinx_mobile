@@ -101,6 +101,12 @@ class _PatientDietPlanScreenState extends State<PatientDietPlanScreen> {
     return DateTime(now.year, now.month, now.day);
   }
 
+  /// Past its end date. The server keeps an ended plan's status as active.
+  bool _hasEnded(TodayDietPlanInfo plan) => DateTime.tryParse(plan.endDate ?? '')?.isBefore(_today) ?? false;
+
+  /// Turned on and not ended.
+  bool _isOn(TodayDietPlanInfo plan) => plan.status.trim().toLowerCase() == 'active' && !_hasEnded(plan);
+
   bool _sameDay(DateTime a, DateTime b) => a.year == b.year && a.month == b.month && a.day == b.day;
 
   // --- Loading ---
@@ -318,6 +324,7 @@ class _PatientDietPlanScreenState extends State<PatientDietPlanScreen> {
   String? get _trackingBlockedReason {
     final plan = _plan;
     if (plan == null) return 'This plan is still loading.';
+    if (_hasEnded(plan)) return 'This plan has ended.';
     if (plan.status != 'active') return 'Turn this plan on to track your meals.';
     if (_selected.isAfter(_today)) return 'You can tick off meals on the day you eat them.';
     return null;
@@ -670,7 +677,7 @@ class _PatientDietPlanScreenState extends State<PatientDietPlanScreen> {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final plan = _plan;
-    final isActive = plan?.status.trim().toLowerCase() == 'active';
+    final isActive = plan != null && _isOn(plan);
 
     return Scaffold(
       backgroundColor: DietUi.background(isDark),
@@ -767,7 +774,7 @@ class _PatientDietPlanScreenState extends State<PatientDietPlanScreen> {
               physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
               children: [
-                if (plan.status != 'active') ...[
+                if (!_isOn(plan)) ...[
                   _buildInactiveBanner(plan, isDark),
                   const SizedBox(height: 10),
                 ],
@@ -911,7 +918,7 @@ class _PatientDietPlanScreenState extends State<PatientDietPlanScreen> {
   }
 
   Widget _buildInactiveBanner(TodayDietPlanInfo plan, bool isDark) {
-    final ended = DateTime.tryParse(plan.endDate ?? '')?.isBefore(_today) ?? false;
+    final ended = _hasEnded(plan);
     final canStart = plan.status != 'cancelled' && !ended;
     final message = plan.status == 'cancelled'
         ? 'Your doctor stopped this plan. You can still look at the meals.'
